@@ -153,7 +153,7 @@ else:
     CANONICAL_URL = _check_public_url('canonical_url', canonical_url)
 
 # Optional Search Console HTML tag verification token, printed as a meta tag on every page.
-GOOGLE_SITE_VERIFICATION = config.get('google_site_verification')
+GOOGLE_SITE_VERIFICATION = (config.get('google_site_verification') or '').strip() or None
 
 # Uploaded files, icons, screenshots and news. Optional; a relative path is resolved against the repo root.
 CONTENT_DIR = os.path.normpath(os.path.join(ROOT_DIR, config.get('content_dir') or 'content'))

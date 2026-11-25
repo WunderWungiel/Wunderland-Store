@@ -20,7 +20,9 @@ Exit status is 0 when every check passes and 1 otherwise.
 """
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import traceback
 from unittest import mock
 from xml.etree import ElementTree as ET
@@ -202,6 +204,33 @@ class Runner:
         else:
             print(f"ok   {label}")
 
+    def verify(self, label, check):
+        """Run a check that returns True, or a string naming the problem."""
+        self.count += 1
+        try:
+            result = check()
+        except Exception:
+            result = "raised:\n" + traceback.format_exc()
+        if result is True:
+            print(f"ok   {label}")
+        else:
+            self.failures += 1
+            print(f"FAIL {label}: {result}")
+
+
+def check_verification_token_trimmed():
+    """A padded google_site_verification is printed without its padding."""
+    import yaml
+    with tempfile.TemporaryDirectory() as directory:
+        padded = os.path.join(directory, 'config.yaml')
+        with open(padded, 'w') as f:
+            yaml.safe_dump({**config, 'google_site_verification': ' smoke-token '}, f)
+        result = subprocess.run(
+            [sys.executable, '-c', 'from wunderland.config import GOOGLE_SITE_VERIFICATION as v; print(repr(v))'],
+            env={**os.environ, 'WUNDERLAND_CONFIG': padded, 'FLASK_SKIP_DOTENV': '1'},
+            capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return result.stdout.strip() == "'smoke-token'" or f"printed {result.stdout.strip()!r} {result.stderr[-300:]}"
+
 
 def csrf_token(client):
     with client.session_transaction() as session:
@@ -257,6 +286,7 @@ def run_checks(ids):
         run.check(client, 'GET', '/profile', 302, location='/login')
         run.check(client, 'GET', '/content/upload', 302)
         run.check(client, 'GET', '/confirm/not-a-real-token', 200)
+        run.verify('padded google_site_verification is trimmed', check_verification_token_trimmed)
         run.check(client, 'GET', '/robots.txt', 200,
                   contains=['Disallow: /StoreData/', 'Sitemap: https://'] if config['allow_indexing'] else 'Disallow: /')
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True, contains=[
