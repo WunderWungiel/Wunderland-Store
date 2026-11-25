@@ -25,9 +25,10 @@ import sys
 import tempfile
 import traceback
 from unittest import mock
+from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
-from wunderland import db
+from wunderland import db, helpers
 from wunderland.app import app
 from wunderland.config import CONTENT_DIR, config
 
@@ -289,6 +290,11 @@ def run_checks(ids):
         run.verify('padded google_site_verification is trimmed', check_verification_token_trimmed)
         run.check(client, 'GET', '/robots.txt', 200,
                   contains=['Disallow: /StoreData/', 'Sitemap: https://'] if config['allow_indexing'] else 'Disallow: /')
+        if config['allow_indexing']:
+            with mock.patch.object(helpers, 'CANONICAL_URL', urlsplit('https://shop.example/store/')):
+                run.check(client, 'GET', '/robots.txt', 200, contains=[
+                    'Disallow: /store/StoreData/', 'Disallow: /store/api/', 'Disallow: /store/content/upload',
+                    'Sitemap: https://shop.example/store/sitemap.xml'], lacks='Disallow: /StoreData/')
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True, contains=[
             '/home</loc>', '/content/apps</loc>', f"/content/apps?category_id={ids['category_id']}</loc>",
             f'/item/{content_id}</loc>', f'/content/{content_id}/images</loc>', f'/news/{news_id}</loc>',

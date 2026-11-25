@@ -220,7 +220,9 @@ ROBOTS_DISALLOW = (
 def robots():
     if not config['allow_indexing']:
         return send_from_directory(app.static_folder, "robots.txt")
+    # The paths carry canonical_url's path prefix, like the Sitemap line.
+    prefix = helpers.CANONICAL_URL.path.rstrip('/')
     lines = ["User-agent: *"]
-    lines += [f"Disallow: {path}" for path in ROBOTS_DISALLOW]
+    lines += [f"Disallow: {prefix}{path}" for path in ROBOTS_DISALLOW]
     lines.append(f"Sitemap: {helpers.canonical_url_for('store.sitemap')}")
     return Response("\n".join(lines) + "\n", mimetype='text/plain')

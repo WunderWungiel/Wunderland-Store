@@ -51,6 +51,8 @@ To use a config file somewhere else, point `WUNDERLAND_CONFIG` at it.
 - `false`: `/robots.txt` is `static/robots.txt`, which disallows everything.
 - `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data and the upload page, and points at `/sitemap.xml`, which lists the home page, every content type and category with content, every visible item (with its screenshots page) and every news post.
 
+The disallowed paths carry the path prefix of `canonical_url`, like the `Sitemap:` line. Crawlers only read `/robots.txt` at the root of the host, so a deployment under a prefix must have the proxy serve it there.
+
 Canonical links, `og:url`, `og:image` and the sitemap use `canonical_url`, which defaults to `base_url` over HTTPS without its port. Devices keep using plain HTTP; only search engines are pointed at HTTPS. Set `canonical_url` if the HTTPS address differs.
 
 To verify the site in Google Search Console with the HTML tag method, put the tag's `content` value in `google_site_verification`. DNS verification needs no config.
