@@ -45,6 +45,41 @@ def naming_values(submission):
     return {name: submission.get(name) or '' for name in uploads.NAMING_FIELDS}
 
 
+ACTION_LABELS = {
+    'approve': "Approved", 'reject': "Rejected", 'reopen': "Reopened", 'show': "Shown in the store",
+    'hide': "Hidden", 'edit': "Edited", 'replace': "File replaced", 'rename': "File renamed",
+    'repoint': "File name changed", 'remove': "File removed", 'screenshots': "Screenshots changed",
+}
+
+
+def _shorten(value, limit=80):
+    text = '' if value is None else str(value)
+    return text if len(text) <= limit else text[:limit - 1] + '…'
+
+
+def describe_changes(action, changes):
+    """Lines for one log row's changes, for the History list."""
+    changes = changes or {}
+    if action == 'approve':
+        return [] if changes.get('visible', True) else ["hidden at first"]
+    if action == 'reject':
+        return [f"Reason: {_shorten(changes.get('reason'), 200)}"]
+    lines = []
+    for key, value in changes.items():
+        if isinstance(value, list) and len(value) == 2:
+            lines.append(f"{key}: {_shorten(value[0]) or '(empty)'} → {_shorten(value[1]) or '(empty)'}")
+        else:
+            lines.append(f"{key}: {_shorten(value)}")
+    return lines
+
+
+def history(content_id=None, submission_id=None):
+    """The newest admin log rows for the History section, with a label and change lines each."""
+    return [dict(row, label=ACTION_LABELS.get(row['action'], row['action']),
+                 lines=describe_changes(row['action'], row['changes']))
+            for row in db.get_log(content_id=content_id, submission_id=submission_id)]
+
+
 def render_review(submission, errors=None, status=200):
     """The review page. errors maps fields to messages, from the form that was posted."""
     editable = submission['status'] in EDITABLE_STATUSES
@@ -67,6 +102,7 @@ def render_review(submission, errors=None, status=200):
         problems=uploads.approval_problems(submission) if submission['status'] == 'pending' else {},
         review_warnings=warnings,
         content=content,
+        history=history(submission_id=submission['id']),
         categories=db.get_categories(),
         platforms=db.get_platforms(),
         platform_names=platform_names(),
@@ -204,7 +240,11 @@ def reject(submission_id):
     if not reason:
         flash("Give a reason; the submitter sees it.", "danger")
         return render_review(submission, {'reason': "A reason is required."}, 400)
-    uploads.reject(submission, g.user['id'], reason[:5000])
+    try:
+        uploads.reject(submission, g.user['id'], reason[:5000])
+    except ValueError:
+        flash("Only pending submissions can be rejected.", "danger")  # its status changed meanwhile
+        return back(submission_id)
     notify.submission_reviewed(submission_id)
     flash("Rejected.", "success")
     return redirect(url_for('.submissions'))
@@ -217,7 +257,11 @@ def reopen(submission_id):
     if submission['status'] != 'rejected':
         flash("Only rejected submissions can be reopened.", "danger")
         return back(submission_id)
-    uploads.reopen(submission)
+    try:
+        uploads.reopen(submission, g.user['id'])
+    except ValueError:
+        flash("Only rejected submissions can be reopened.", "danger")
+        return back(submission_id)
     flash("Reopened: it's pending again.", "success")
     return back(submission_id)
 
@@ -309,7 +353,10 @@ def show(submission_id):
     if submission['status'] != 'approved' or not submission['content_id']:
         abort(404)
     was_hidden = db.get_item(submission['content_id']) is None
-    db.set_content_visible(submission['content_id'], True)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.set_content_visible(submission['content_id'], True, cursor=cursor)
+        if was_hidden:
+            db.log(cursor, g.user['id'], 'show', content_id=submission['content_id'], submission_id=submission_id)
     if was_hidden:
         notify.submission_reviewed(submission_id)
     flash("It's in the store now.", "success")

@@ -113,6 +113,15 @@ table.details td {
     vertical-align: top;
 }
 
+ul.history {
+    margin: 4px 0;
+    padding-left: 16px;
+}
+
+ul.history li {
+    margin-bottom: 4px;
+}
+
 form.inline {
     display: inline;
 }

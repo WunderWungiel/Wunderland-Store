@@ -804,6 +804,8 @@ def publish(submission_id, admin_id, visible=True):
             )
             db.update_submission(submission_id, chosen, status='approved', reviewed_by=admin_id, cursor=cursor)
             db.set_content_id(submission_id, content['id'], cursor=cursor)
+            db.log(cursor, admin_id, 'approve', content_id=content['id'], submission_id=submission_id,
+                   changes={'visible': visible})
     except BaseException:
         for path in written:
             _remove(path)
@@ -813,13 +815,26 @@ def publish(submission_id, admin_id, visible=True):
     return content
 
 
+def _change_status(submission_id, admin_id, action, from_status, to_status, fields=None, changes=None):
+    """Move a submission from from_status to to_status and log it, under a lock on its row.
+
+    Raises ValueError when its status isn't from_status (any more).
+    """
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        submission = db.get_submission(submission_id, cursor=cursor, for_update=True)
+        if not submission or submission['status'] != from_status:
+            status = submission['status'] if submission else 'deleted'
+            raise ValueError(f"can't {action} a submission that is {status}")
+        db.update_submission(submission_id, fields, status=to_status,
+                             reviewed_by=admin_id if action == 'reject' else None, cursor=cursor)
+        db.log(cursor, admin_id, action, content_id=submission['content_id'], submission_id=submission_id,
+               changes=changes)
+
+
 def reject(submission, admin_id, reason):
-    if submission['status'] != 'pending':
-        raise ValueError(f"can't reject a submission that is {submission['status']}")
-    db.update_submission(submission['id'], {'reviewer_note': reason}, status='rejected', reviewed_by=admin_id)
+    _change_status(submission['id'], admin_id, 'reject', 'pending', 'rejected', {'reviewer_note': reason},
+                   {'reason': reason})
 
 
-def reopen(submission):
-    if submission['status'] != 'rejected':
-        raise ValueError(f"can't reopen a submission that is {submission['status']}")
-    db.update_submission(submission['id'], status='pending')
+def reopen(submission, admin_id):
+    _change_status(submission['id'], admin_id, 'reopen', 'rejected', 'pending')

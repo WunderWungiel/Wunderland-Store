@@ -9,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 import bcrypt
 from markdown import markdown
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .config import CONTENT_DIR, DATABASE
@@ -287,10 +288,9 @@ def get_content(content_id=None, content_type_id=None, category_id=None, platfor
             return _format_content(cursor.fetchall())
 
 
-def set_content_visible(content_id, visible):
-    with pool.connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("UPDATE content SET visible = %s WHERE id = %s", (visible, content_id))
+def set_content_visible(content_id, visible, cursor=None):
+    with _cursor(cursor) as cursor:
+        cursor.execute("UPDATE content SET visible = %s WHERE id = %s", (visible, content_id))
 
 
 def get_rating_distribution(content_id):
@@ -1011,3 +1011,37 @@ def get_expired_submissions(days):
                   AND EXISTS (SELECT 1 FROM submission_files WHERE submission_id = submissions.id)
             """, (days,))
             return [row['id'] for row in cursor.fetchall()]
+
+
+# Admin log: one row per admin action, written in the transaction of the change it records
+# (docs/management-phase2.md, 3.7).
+
+LOG_ACTIONS = (
+    'approve', 'reject', 'reopen', 'show', 'hide', 'edit', 'replace', 'rename', 'repoint', 'remove', 'screenshots',
+)
+
+
+def log(cursor, user_id, action, content_id=None, submission_id=None, changes=None):
+    """Record an admin action. changes is a JSON-able dict: [old, new] per metadata field, or what a file action did."""
+    if action not in LOG_ACTIONS:
+        raise ValueError(f"unknown admin log action: {action!r}")
+    cursor.execute(
+        "INSERT INTO admin_log (user_id, content_id, submission_id, action, changes) VALUES (%s, %s, %s, %s, %s)",
+        (user_id, content_id, submission_id, action, Jsonb(changes) if changes is not None else None))
+
+
+def get_log(content_id=None, submission_id=None, limit=20):
+    """The newest log rows of an item or a submission (one of the two), with the admin's username."""
+    if (content_id is None) == (submission_id is None):
+        raise ValueError("give content_id or submission_id")
+    column, value = ('content_id', content_id) if content_id is not None else ('submission_id', submission_id)
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(f"""
+                SELECT admin_log.*, users.username
+                FROM admin_log LEFT JOIN users ON users.id = admin_log.user_id
+                WHERE admin_log.{column} = %s
+                ORDER BY admin_log.created_at DESC, admin_log.id DESC
+                LIMIT %s
+            """, (value, limit))
+            return cursor.fetchall()

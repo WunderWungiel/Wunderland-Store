@@ -1,6 +1,7 @@
 # Web management plan
 
-Status: phase 1 in progress, steps 1–5 of section 8 done; see [management-handoff.md](management-handoff.md).
+Status: phase 1 done (see [management-handoff.md](management-handoff.md)); phase 2 planned in
+[management-phase2.md](management-phase2.md).
 
 Goal: let admins run the store from the web UI instead of editing rows in pgAdmin and copying files into
 `content/` by hand. Phase 1 replaces the admin-only upload form with a submission flow: any logged-in user submits
@@ -386,6 +387,9 @@ Each step is one commit and leaves the app working.
 Rough order; each gets its own detailed plan when it starts.
 
 ### Phase 2: edit published content
+
+Worked out in [management-phase2.md](management-phase2.md), which supersedes this sketch where they differ
+(four separate name fields instead of one prefix, shared names, re-pointing, no redirects after a rename).
 
 - `/admin/content` (search and filter by type, category, visibility, including hidden items) and
   `/admin/content/<id>`: the same four-part page as the review page, working on the live row.

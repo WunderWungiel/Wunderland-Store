@@ -38,6 +38,41 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: admin_log; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.admin_log (
+    id integer NOT NULL,
+    user_id integer,
+    content_id integer,
+    submission_id integer,
+    action text NOT NULL,
+    changes jsonb,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: admin_log_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.admin_log_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: admin_log_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.admin_log_id_seq OWNED BY public.admin_log.id;
+
+
+--
 -- Name: categories; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -419,6 +454,13 @@ ALTER SEQUENCE public.users_id_seq OWNED BY public.users.id;
 
 
 --
+-- Name: admin_log id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log ALTER COLUMN id SET DEFAULT nextval('public.admin_log_id_seq'::regclass);
+
+
+--
 -- Name: categories id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -472,6 +514,14 @@ ALTER TABLE ONLY public.submissions ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_id_seq'::regclass);
+
+
+--
+-- Name: admin_log admin_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log
+    ADD CONSTRAINT admin_log_pkey PRIMARY KEY (id);
 
 
 --
@@ -651,6 +701,20 @@ ALTER TABLE ONLY public.users
 
 
 --
+-- Name: admin_log_content_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX admin_log_content_id_idx ON public.admin_log USING btree (content_id, created_at);
+
+
+--
+-- Name: admin_log_submission_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX admin_log_submission_id_idx ON public.admin_log USING btree (submission_id, created_at);
+
+
+--
 -- Name: content_category_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -704,6 +768,30 @@ CREATE TRIGGER update_submissions_updated_at BEFORE UPDATE ON public.submissions
 --
 
 CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON public.users FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+
+--
+-- Name: admin_log admin_log_content_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log
+    ADD CONSTRAINT admin_log_content_id_fkey FOREIGN KEY (content_id) REFERENCES public.content(id) ON DELETE SET NULL;
+
+
+--
+-- Name: admin_log admin_log_submission_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log
+    ADD CONSTRAINT admin_log_submission_id_fkey FOREIGN KEY (submission_id) REFERENCES public.submissions(id) ON DELETE SET NULL;
+
+
+--
+-- Name: admin_log admin_log_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log
+    ADD CONSTRAINT admin_log_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL;
 
 
 --

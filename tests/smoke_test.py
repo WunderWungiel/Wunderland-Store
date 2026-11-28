@@ -35,7 +35,7 @@ from wunderland.config import CONTENT_DIR, config
 
 # Every table the fixtures or the requests write to.
 TABLES = [
-    'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
+    'admin_log', 'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
     'submission_files', 'submission_platforms', 'submissions',
     'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'users',
 ]
@@ -566,6 +566,21 @@ def _run_admin_checks(run, ids, staging, content, user):
         run.check(admin, 'POST', f'/admin/submissions/{hidden_id}/show', 302, data={'csrf_token': csrf_token(admin)})
         run.check(anonymous, 'GET', item_path, 200, contains='Smoke Hidden Approval', lacks='Hidden: only admins')
 
+    # Every decision writes one admin_log row in its transaction; a refused approval writes none.
+    hidden_content_id = db.get_submission(hidden_id)['content_id']
+    run.verify('approve, reject, reopen and show are logged', lambda: (
+        log_rows(submission_id) == [('approve', ids['admin_id'], content_id, {'visible': True})]
+        and log_rows(conflict_id) == [
+            ('reject', ids['admin_id'], None, {'reason': 'Smoke reason: prefix clash'}),
+            ('reopen', ids['admin_id'], None, None)]
+        and log_rows(hidden_id) == [
+            ('approve', ids['admin_id'], hidden_content_id, {'visible': False}),
+            ('show', ids['admin_id'], hidden_content_id, None)])
+        or (log_rows(submission_id), log_rows(conflict_id), log_rows(hidden_id)))
+    run.check(admin, 'GET', f'/admin/submissions/{conflict_id}', 200, contains=[
+        'id="history"', 'Rejected</b> by', 'Reason: Smoke reason: prefix clash', 'Reopened</b> by'])
+    run.check(admin, 'GET', f'/admin/submissions/{hidden_id}', 200, contains=['Shown in the store', 'hidden at first'])
+
     # "Publish now" is for admins only: a user's tick is ignored, an admin's approves in the same request.
     run.check(user, 'GET', '/content/upload', 200, lacks='Publish now')
     run.check(admin, 'GET', '/content/upload', 200, contains='Publish now')
@@ -666,6 +681,14 @@ def _run_admin_checks(run, ids, staging, content, user):
         and {'0999999', 'notes', str(refused['id'])} <= set(os.listdir(staging))
         and not {'999999', str(copy_id), str(ignored_id)} & set(os.listdir(staging))) or (
         result.exit_code, result.output, sorted(os.listdir(staging))))
+
+
+def log_rows(submission_id):
+    """(action, user_id, content_id, changes) of a submission's admin_log rows, oldest first."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT action, user_id, content_id, changes FROM admin_log WHERE submission_id = %s "
+                       "ORDER BY id", (submission_id,))
+        return [tuple(row.values()) for row in cursor.fetchall()]
 
 
 def backdate_submissions(submission_ids, days):

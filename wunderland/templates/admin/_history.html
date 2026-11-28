@@ -1,0 +1,12 @@
+{# The History section: admin log rows (admin.history) passed as `history`. #}
+                        <h3 id="history">History</h3>
+                        {% if history %}
+                        <ul class="history">
+                            {% for entry in history %}
+                            <li>{{ entry['created_at'].strftime('%Y-%m-%d %H:%M') }} · <b>{{ entry['label'] }}</b> by {{ entry['username'] or 'a deleted user' }}
+                                {% if entry['lines'] %}<span class="hint">{{ entry['lines'] | join('; ') }}</span>{% endif %}</li>
+                            {% endfor %}
+                        </ul>
+                        {% else %}
+                        <p>No admin actions recorded yet.</p>
+                        {% endif %}
