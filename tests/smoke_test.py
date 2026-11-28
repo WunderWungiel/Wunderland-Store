@@ -18,6 +18,7 @@ than the repo root's config.yaml.
 
 Exit status is 0 when every check passes and 1 otherwise.
 """
+import io
 import json
 import os
 import subprocess
@@ -49,6 +50,9 @@ CLIENT_CATEGORY_ID = 7
 NEWS_TITLE = "Smoke test news"
 ADMIN_EMAIL = "smoke-admin@example.com"
 ADMIN_PASSWORD = "smoke-password"
+USER_EMAIL = "smoke-user@example.com"
+OTHER_EMAIL = "smoke-other@example.com"
+USER_PASSWORD = "smoke-user-password"
 
 FIXTURE_FILES = {
     os.path.join(CONTENT_DIR, "files", f"{PREFIX}.sis"): b"not a real sis file",
@@ -89,9 +93,12 @@ def seed():
     with db.pool.connection() as connection, connection.cursor() as cursor:
         for platform_id in platforms:
             execute(cursor, "INSERT INTO platforms (id, name) VALUES (%s, %s)", (platform_id, f"Platform {platform_id}"))
-        for type_id, name, prefix in (('apps', 'Applications', LEGACY_PREFIX), ('games', 'Games', 'games'),
-                                      ('themes', 'Themes', 'themes')):
-            execute(cursor, "INSERT INTO content_types (id, name, prefix) VALUES (%s, %s, %s)", (type_id, name, prefix))
+        for type_id, name, prefix, icons in (('apps', 'Applications', LEGACY_PREFIX, True),
+                                             ('games', 'Games', 'games', True), ('themes', 'Themes', 'themes', False)):
+            execute(cursor, "INSERT INTO content_types (id, name, prefix, show_icons) VALUES (%s, %s, %s, %s)",
+                    (type_id, name, prefix, icons))
+        theme_category_id = execute(
+            cursor, "INSERT INTO categories (name, type_id) VALUES ('Dark', 'themes') RETURNING id")['id']
         category_id = execute(
             cursor, "INSERT INTO categories (name, type_id, client_id) VALUES ('Utilities', 'apps', %s) RETURNING id",
             (CLIENT_CATEGORY_ID,))['id']
@@ -119,9 +126,13 @@ def seed():
             INSERT INTO users (email, password, confirmed, username, role)
             VALUES (%s, %s, true, 'smokeadmin', 'admin') RETURNING id""",
                            (ADMIN_EMAIL, db.generate_password(ADMIN_PASSWORD)))['id']
+        user_ids = [execute(cursor, """
+            INSERT INTO users (email, password, confirmed, username)
+            VALUES (%s, %s, true, %s) RETURNING id""", (email, db.generate_password(USER_PASSWORD), username))['id']
+            for email, username in ((USER_EMAIL, 'smokeuser1'), (OTHER_EMAIL, 'smokeuser2'))]
 
     return {'content_id': content_id, 'hidden_id': hidden_id, 'category_id': category_id, 'news_id': news_id,
-            'admin_id': admin_id}
+            'admin_id': admin_id, 'theme_category_id': theme_category_id, 'user_id': user_ids[0]}
 
 
 def set_version(content_id, version):
@@ -160,8 +171,10 @@ class Runner:
 
     def check(self, client, method, path, status, contains=None, xml=False, location=None, data=None, lacks=None,
               api=False, headers=None, json_body=None):
+        """Request path and compare the response; returns the response, or None if the request raised."""
         self.count += 1
         label = f"{method} {path}"
+        response = None
         try:
             response = client.open(path, method=method, data=data, json=json_body)
             body = response.get_data()
@@ -205,6 +218,7 @@ class Runner:
             print(f"FAIL {label}: {'; '.join(problems)}")
         else:
             print(f"ok   {label}")
+        return response
 
     def verify(self, label, check):
         """Run a check that returns True, or a string naming the problem."""
@@ -232,6 +246,197 @@ def check_verification_token_trimmed():
             env={**os.environ, 'WUNDERLAND_CONFIG': padded, 'FLASK_SKIP_DOTENV': '1'},
             capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     return result.stdout.strip() == "'smoke-token'" or f"printed {result.stdout.strip()!r} {result.stderr[-300:]}"
+
+
+def png(width=64, height=64):
+    """The start of a PNG: enough for the signature and IHDR checks."""
+    return b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + width.to_bytes(4, 'big') + height.to_bytes(4, 'big') + b"\x08\x06"
+
+
+def jpeg(tag=b""):
+    return b"\xff\xd8\xff\xe0" + tag
+
+
+def upload(name, data):
+    return (io.BytesIO(data), name)
+
+
+def login(run, client, email, password):
+    client.get('/login')
+    run.check(client, 'POST', '/login', 302, data={'email': email, 'password': password, 'csrf_token': csrf_token(client)})
+    client.get('/home')  # logging in starts a new session; this gives it a CSRF token
+
+
+def submission_id_from(response):
+    location = response.headers.get('Location', '') if response is not None else ''
+    tail = location.rstrip('/').split('/submissions/')[-1].split('/')[0]
+    return int(tail) if tail.isdigit() else None
+
+
+def latest_submission_id():
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT MAX(id) AS id FROM submissions")['id']
+
+
+def submission_form(client, ids, **overrides):
+    """A complete submission form, with overrides; a value of None leaves the field out."""
+    form = {
+        'csrf_token': csrf_token(client), 'title': 'Smoke Upload 2.0', 'category_id': str(ids['category_id']),
+        'platforms': config['platforms']['client'][0], 'publisher': 'Smoke Uploader', 'version': '2.00(1)',
+        'description': 'Uploaded by the smoke test', 'uid': '0Xe0000009', 'submitter_note': 'Tested on N95',
+        'file': upload('SmokeUpload.SIS', b'staged sis bytes'), 'icon': upload('icon.png', png()),
+        'screenshots': [upload('one.jpg', jpeg(b'one')), upload('two.jpg', jpeg(b'two'))],
+    }
+    form.update(overrides)
+    return {key: value for key, value in form.items() if value is not None}
+
+
+def run_submission_checks(run, ids):
+    """The upload form and the user's submission pages, with staging in a temp directory."""
+    from wunderland import app as app_module, uploads
+    with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as content, \
+            mock.patch.object(uploads, 'SUBMISSIONS_DIR', staging), \
+            mock.patch.object(uploads, 'CONTENT_DIR', content), \
+            mock.patch.object(app_module, 'CONTENT_DIR', content), \
+            mock.patch.object(helpers, 'CONTENT_DIR', content):
+        for directory in ('files', 'icons', 'screenshots'):
+            os.mkdir(os.path.join(content, directory))
+        # The limit is checked on its own below; the other checks need more open submissions.
+        with mock.patch.dict(config, {'max_pending_submissions': 50}):
+            _run_submission_checks(run, ids, staging, content)
+
+
+def _run_submission_checks(run, ids, staging, content):
+    with app.test_client() as client:
+        for path in ('/content/upload', '/submissions', '/submissions/1', '/submissions/1/edit'):
+            run.check(client, 'GET', path, 302, location='/login?next=')
+
+    # Two users at once: plain clients, since two "with" clients would interleave request contexts.
+    client, other = app.test_client(), app.test_client()
+    if True:
+        login(run, client, USER_EMAIL, USER_PASSWORD)
+        login(run, other, OTHER_EMAIL, USER_PASSWORD)
+        run.check(client, 'GET', '/content/upload', 200, contains=['Upload content', 'Notes for the reviewers',
+                                                                  'Not used for Themes'])
+
+        # A missing title: saved as a draft with everything else, shown again with the error.
+        response = run.check(client, 'POST', '/content/upload', 400, data=submission_form(client, ids, title=''),
+                             contains=['Title is required.', 'value="Smoke Uploader"', 'SmokeUpload.SIS',
+                                       'saved as a draft'])
+        draft_id = latest_submission_id()
+        run.verify('a form with errors is kept as a draft with its files', lambda: (
+            lambda s: (s['status'], s['publisher'], bool(s['files']['file']), len(s['files']['screenshots']))
+            == ('draft', 'Smoke Uploader', True, 2) or repr(s))(db.get_submission(draft_id)))
+        run.check(client, 'GET', f'/submissions/{draft_id}/edit', 200,
+                  contains=['Still missing', 'Title is required.', 'Send for review'])
+        edit_form = {'csrf_token': csrf_token(client), 'category_id': str(ids['category_id']),
+                     'platforms': config['platforms']['client'][0], 'publisher': 'Smoke Uploader', 'version': '1.0',
+                     'no_icon': ''}
+        run.check(client, 'POST', f'/submissions/{draft_id}/edit', 400, data={**edit_form, 'send': '1'},
+                  contains='can&#39;t be sent for review')
+        run.verify('sending an incomplete draft keeps it a draft',
+                   lambda: db.get_submission(draft_id)['status'] == 'draft' or db.get_submission(draft_id)['status'])
+        run.check(client, 'POST', f'/submissions/{draft_id}/edit', 302, location=f'/submissions/{draft_id}',
+                  data={**edit_form, 'title': 'Smoke Draft', 'send': '1'})
+        run.verify('a completed draft goes to review',
+                   lambda: db.get_submission(draft_id)['status'] == 'pending' or db.get_submission(draft_id)['status'])
+
+        # A complete upload goes straight to review.
+        response = run.check(client, 'POST', '/content/upload', 302, data=submission_form(client, ids),
+                             location='/submissions/')
+        submission_id = submission_id_from(response)
+        submission = db.get_submission(submission_id) if submission_id else None
+        run.verify('a complete upload is pending', lambda: bool(submission) and (
+            submission['status'], submission['uid'], submission['submitter_note']) == (
+            'pending', '0xe0000009', 'Tested on N95') or repr(submission))
+        if not submission:
+            return
+        run.check(client, 'GET', f'/submissions/{submission_id}', 200,
+                  contains=['Smoke Upload 2.0', 'Waiting for review', 'SmokeUpload.SIS', 'Withdraw'])
+        run.check(client, 'GET', '/submissions', 200, contains=['Smoke Upload 2.0', 'Smoke Draft'])
+        icon_id = submission['files']['icon']['id']
+        file_id = submission['files']['file']['id']
+        run.check(client, 'GET', f'/submissions/{submission_id}/files/{icon_id}', 200, contains='PNG',
+                  headers={'Content-Type': 'image/png', 'X-Content-Type-Options': 'nosniff'})
+        response = run.check(client, 'GET', f'/submissions/{submission_id}/files/{file_id}', 200,
+                             contains='staged sis bytes', headers={'Content-Type': 'application/octet-stream'})
+        run.verify('installers are served as attachments', lambda: response is not None and response.headers.get(
+            'Content-Disposition', '').startswith('attachment') or repr(response and response.headers))
+        token = submission['files']['file']['token']
+        run.verify('staged files are outside the content directory',
+                   lambda: os.path.isfile(os.path.join(staging, str(submission_id), token))
+                   and not os.path.commonpath([staging, content]) == content or 'misplaced')
+        run.check(client, 'GET', f'/static/content/{submission_id}/{token}', 404)
+        run.check(client, 'GET', f'/static/content/../submissions/{submission_id}/{token}', 404)
+        for path in (f'/submissions/{submission_id}', f'/submissions/{submission_id}/edit',
+                     f'/submissions/{submission_id}/files/{icon_id}'):
+            run.check(other, 'GET', path, 404)
+        run.check(other, 'POST', f'/submissions/{submission_id}/withdraw', 404,
+                  data={'csrf_token': csrf_token(other)})
+        run.check(other, 'GET', '/submissions', 200, lacks='Smoke Upload 2.0')
+
+        # Files are checked by content, not by name.
+        run.check(client, 'POST', '/content/upload', 400, data=submission_form(
+            client, ids, title='Smoke Fake Icon', icon=upload('fake.png', b'not a png')),
+            contains='The icon must be a PNG image.')
+        run.check(client, 'POST', '/content/upload', 400, data=submission_form(
+            client, ids, title='Smoke Bad Type', file=upload('virus.exe', b'MZ')),
+            contains='isn&#39;t an accepted file type')
+        # Icons: required for apps unless ticked off; not accepted for themes.
+        run.check(client, 'POST', '/content/upload', 400, data=submission_form(
+            client, ids, title='Smoke No Icon', icon=None), contains='Upload an icon, or tick')
+        run.check(client, 'POST', '/content/upload', 400, data=submission_form(
+            client, ids, title='Smoke Theme', category_id=str(ids['theme_category_id'])),
+            contains='Icons aren&#39;t used for Themes')
+
+        # Moving a pending app to a theme category removes its icon.
+        theme_form = {'csrf_token': csrf_token(client), 'title': 'Smoke Upload 2.0',
+                      'category_id': str(ids['theme_category_id']), 'platforms': config['platforms']['client'][0],
+                      'publisher': 'Smoke Uploader', 'version': '2.00(1)', 'uid': '0xe0000009'}
+        run.check(client, 'POST', f'/submissions/{submission_id}/edit', 302, data=theme_form,
+                  location=f'/submissions/{submission_id}')
+        run.verify('a theme category removes the staged icon', lambda: (
+            lambda s: s['files']['icon'] is None and s['category']['id'] == ids['theme_category_id']
+            and not os.path.exists(os.path.join(staging, str(submission_id), submission['files']['icon']['token']))
+            or repr(s['files']['icon']))(db.get_submission(submission_id)))
+        # Back to an app category: the icon is required again, and a pending submission keeps its category.
+        run.check(client, 'POST', f'/submissions/{submission_id}/edit', 400,
+                  data={**theme_form, 'category_id': str(ids['category_id'])}, contains='The change wasn&#39;t saved.')
+        run.verify('a pending submission never loses what it needs',
+                   lambda: db.get_submission(submission_id)['category']['id'] == ids['theme_category_id']
+                   or 'category changed')
+        run.check(client, 'POST', f'/submissions/{submission_id}/edit', 302, data={
+            **theme_form, 'category_id': str(ids['category_id']), 'icon': upload('new.png', png(48, 48))})
+
+        # max_upload_size is applied before the CSRF check parses the body.
+        from wunderland import app as app_module
+        with mock.patch.object(app_module, 'MAX_UPLOAD_SIZE', 4096):
+            run.check(client, 'POST', '/content/upload', 413, contains='Upload too large', data=submission_form(
+                client, ids, title='Smoke Too Large', file=upload('big.sis', b'x' * 8192)))
+        run.verify('an upload over the size limit stores nothing', lambda: all(
+            row['title'] != 'Smoke Too Large' for row in db.get_submissions()[0]) or 'stored')
+
+        # The limit on open submissions counts drafts too.
+        open_count = db.count_submissions(db.OPEN_STATUSES, user_id=ids['user_id'])
+        with mock.patch.dict(config, {'max_pending_submissions': open_count}):
+            run.check(client, 'GET', '/content/upload', 302, location='/submissions')
+            run.check(client, 'POST', '/content/upload', 302, location='/submissions',
+                      data=submission_form(client, ids, title='Smoke Over Limit'))
+        run.verify('nothing is created over the limit', lambda: not db.get_submissions(user_id=ids['user_id'])[0][0][
+            'title'] == 'Smoke Over Limit' or 'created')
+
+        # Withdrawing: a draft is deleted with its files, a pending submission is kept as withdrawn.
+        fake_icon_id = next(row['id'] for row in db.get_submissions(user_id=ids['user_id'])[0]
+                            if row['title'] == 'Smoke Fake Icon')
+        run.check(client, 'POST', f'/submissions/{fake_icon_id}/withdraw', 302, location='/submissions',
+                  data={'csrf_token': csrf_token(client)})
+        run.verify('a withdrawn draft is deleted with its files', lambda: db.get_submission(fake_icon_id) is None
+                   and not os.path.exists(os.path.join(staging, str(fake_icon_id))) or 'still there')
+        run.check(client, 'POST', f'/submissions/{draft_id}/withdraw', 302, data={'csrf_token': csrf_token(client)})
+        run.check(client, 'GET', f'/submissions/{draft_id}', 200, contains='Withdrawn', lacks='Edit')
+        run.check(client, 'GET', f'/submissions/{draft_id}/edit', 302, location=f'/submissions/{draft_id}')
+
+    ids['submission_id'] = submission_id
 
 
 def csrf_token(client):
@@ -531,6 +736,8 @@ def run_checks(ids):
         run.check(client, 'GET', '/login', 200)
         run.check(client, 'POST', '/login', 302, location='/profile', data={
             'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': '/profile', 'csrf_token': csrf_token(client)})
+
+    run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

@@ -11,9 +11,9 @@ import humanize
 import psycopg
 
 from . import cli, csrf, db, helpers
-from .blueprints import api, auth, client, legacy, qtstore, store
+from .blueprints import api, auth, client, legacy, qtstore, store, submit
 from .blueprints.api import error_response as api_error_response, is_api_request
-from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, config
+from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, MAX_UPLOAD_SIZE, config
 
 # Symbian's browser picks the installer by Content-Type. Python knows these types only from the
 # host's /etc/mime.types, which the Alpine image lacks, so without this they go out as
@@ -42,6 +42,7 @@ app.register_blueprint(auth)
 app.register_blueprint(client)
 app.register_blueprint(legacy)
 app.register_blueprint(store)
+app.register_blueprint(submit)
 app.register_blueprint(qtstore)
 
 app.wsgi_app = ProxyFix(
@@ -157,6 +158,15 @@ def load_global_data():
 
 
 @app.before_request
+def limit_upload_size():
+    # Before check_csrf, which parses the body. Only views marked with
+    # helpers.accepts_uploads take uploads up to max_upload_size.
+    view = app.view_functions.get(request.endpoint)
+    if getattr(view, 'accepts_uploads', False):
+        request.max_content_length = MAX_UPLOAD_SIZE
+
+
+@app.before_request
 def check_csrf():
     # API clients won't authenticate with the cookie, so there is nothing to forge.
     if is_sessionless():
@@ -189,6 +199,19 @@ def not_found(e):
         message="The page you are looking for does not exist or has been removed.",
         show_navigation=True
     ), 404
+
+
+@app.errorhandler(413)
+def too_large(e):
+    if is_api_request():
+        return api_error_response(e)
+    return render_template(
+        'error.html',
+        title="Upload too large",
+        message=f"Uploads can be at most {humanize.naturalsize(MAX_UPLOAD_SIZE, binary=True)} in one go. "
+                "Upload large files one at a time from the edit page.",
+        show_navigation=True
+    ), 413
 
 
 @app.errorhandler(500)

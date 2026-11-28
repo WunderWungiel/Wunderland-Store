@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}My submissions • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>My submissions</h1>
+                        <p><a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
+                    </div>
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for submission in submissions %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail">
+                                {% if submission['icon_file_id'] and submission['status'] != 'approved' %}
+                                <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=submission['icon_file_id']) }}" width="46" height="46" alt=""/>
+                                {% endif %}
+                            </td>
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('submit.view', submission_id=submission['id']) }}">{{ submission['title'] or 'Untitled draft' }}</a>
+                                </h2>
+                                {{ submission_status(submission['status']) }} · {{ submission['created_at'].strftime('%Y-%m-%d') }}
+                                {% if submission['status'] == 'approved' and submission['content_id'] %}
+                                · <a href="{{ url_for('store.item', content_id=submission['content_id']) }}">In the store</a>
+                                {% endif %}
+                                {% if submission['status'] == 'rejected' and submission['reviewer_note'] %}
+                                <br/><span class="reviewerNote">{{ submission['reviewer_note'] | truncate(200) }}</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">Nothing uploaded yet</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('submit.submissions', page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('submit.submissions', page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

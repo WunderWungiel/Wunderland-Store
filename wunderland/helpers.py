@@ -77,6 +77,15 @@ def og_image_for(item=None):
     return canonical_url_for('static', filename='img/logo_wunderland.png')
 
 
+def accepts_uploads(view):
+    """Mark a view as taking uploads up to max_upload_size (app.limit_upload_size).
+
+    Apply it below the access decorators: functools.wraps carries the mark up to them.
+    """
+    view.accepts_uploads = True
+    return view
+
+
 def nl2br(text):
     """Escape text and turn its newlines into <br/> tags."""
     if not text:

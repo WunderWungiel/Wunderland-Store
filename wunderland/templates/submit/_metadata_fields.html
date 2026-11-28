@@ -1,0 +1,64 @@
+{# The metadata inputs of the submission form, also used by the admin review page.
+   Needs: values, errors, categories, platforms, types_without_icons; show_note (default true). -#}
+{% import "submit/_macros.html" as m with context %}
+                                    <label for="title">Title: <span class="mark">*</span></label>
+                                    {{ m.error('title') }}
+                                    <input type="text" id="title" name="title" value="{{ values.get('title') or '' }}" maxlength="200"/>
+
+                                    <label for="category_id">Category: <span class="mark">*</span></label>
+                                    {{ m.error('category_id') }}
+                                    <select id="category_id" name="category_id">
+                                        <option value="">Choose a category</option>
+                                        {% for category in categories %}
+                                        <option value="{{ category['id'] }}"{% if values.get('category_id')|string == category['id']|string %} selected="selected"{% endif %}>{{ category['content_type']['name'] }} / {{ category['name'] }}</option>
+                                        {% endfor %}
+                                    </select>
+
+                                    <label for="platforms">Platforms: <span class="mark">*</span></label>
+                                    {{ m.error('platforms') }}
+                                    <select id="platforms" name="platforms" multiple="multiple" size="{{ [platforms|length, 6]|min }}">
+                                        {% for platform in platforms %}
+                                        <option value="{{ platform['id'] }}"{% if platform['id'] in values.get('platforms', []) %} selected="selected"{% endif %}>{{ platform['name'] }}</option>
+                                        {% endfor %}
+                                    </select>
+
+                                    <label for="publisher">Publisher: <span class="mark">*</span></label>
+                                    {{ m.error('publisher') }}
+                                    <input type="text" id="publisher" name="publisher" value="{{ values.get('publisher') or '' }}" maxlength="200"/>
+
+                                    <label for="version">Version: <span class="mark">*</span></label>
+                                    {{ m.error('version') }}
+                                    <input type="text" id="version" name="version" value="{{ values.get('version') or '' }}" maxlength="50"/>
+                                    <span class="hint">Like 1.02(3) or 1.2.3, so phones can check for updates.</span>
+
+                                    <label for="description">Description:</label>
+                                    {{ m.error('description') }}
+                                    <textarea id="description" name="description" rows="6" cols="30">{{ values.get('description') or '' }}</textarea>
+
+                                    <label for="latest_url">Latest release URL:</label>
+                                    {{ m.error('latest_url') }}
+                                    <input type="text" id="latest_url" name="latest_url" value="{{ values.get('latest_url') or '' }}" maxlength="2000"/>
+                                    <span class="hint">Needed when there's no file: a page or link with the newest release.</span>
+
+                                    <label for="uid">UID:</label>
+                                    {{ m.error('uid') }}
+                                    <input type="text" id="uid" name="uid" value="{{ values.get('uid') or '' }}" maxlength="10"/>
+                                    <span class="hint">The Symbian application UID, like 0x2001A5B3, if it has one.</span>
+
+                                    <label for="addon_text">Extra file text:</label>
+                                    {{ m.error('addon_text') }}
+                                    <textarea id="addon_text" name="addon_text" rows="3" cols="30">{{ values.get('addon_text') or '' }}</textarea>
+
+                                    <label class="forCheckbox" for="no_icon">
+                                        <input type="checkbox" id="no_icon" name="no_icon" value="1"{% if values.get('no_icon') %} checked="checked"{% endif %}/>
+                                        This content has no icon
+                                    </label>
+                                    {{ m.error('no_icon') }}
+                                    {% if types_without_icons %}<span class="hint">Not needed for {{ types_without_icons|join(', ') }}, which don't use icons.</span>{% endif %}
+
+                                    {% if show_note|default(true) %}
+                                    <label for="submitter_note">Notes for the reviewers:</label>
+                                    {{ m.error('submitter_note') }}
+                                    <textarea id="submitter_note" name="submitter_note" rows="3" cols="30">{{ values.get('submitter_note') or '' }}</textarea>
+                                    <span class="hint">Where it's from, its licence, which phones you tested it on.</span>
+                                    {% endif %}

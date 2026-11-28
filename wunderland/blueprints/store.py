@@ -13,7 +13,8 @@ from ..config import CONTENT_DIR, config
 store = Blueprint('store', __name__)
 
 
-@store.route("/content/upload", methods=['GET', 'POST'])
+# The old admin-only form, until admins publish through the submission form.
+@store.route("/content/upload/direct", methods=['GET', 'POST'])
 def upload():
 
     if (g.user and g.user['role'] != 'admin') or not g.user:

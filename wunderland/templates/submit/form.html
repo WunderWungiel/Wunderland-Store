@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% import "submit/_macros.html" as m with context %}
+
+{% set noindex = true %}
+
+{% block title %}{{ 'Edit ' ~ (submission['title'] or 'draft') if submission else 'Upload' }} • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>{{ 'Edit: ' ~ (submission['title'] or 'Untitled draft') if submission else 'Upload content' }}</h1>
+                        {% if submission %}
+                        <p>Status: <b>{{ submission_status(submission['status']) }}</b></p>
+                        {% if submission['status'] == 'pending' %}
+                        <p class="hint">It's waiting for review, so changes that would leave something required empty aren't saved.</p>
+                        {% endif %}
+                        {{ m.still_missing_list(still_missing) }}
+                        {% else %}
+                        <p>Share an app, game or theme. A reviewer checks every upload before it appears in the store. Fields marked <span class="mark">*</span> are required.</p>
+                        {% endif %}
+                        <div id="uploadField">
+                            <form action="{{ url_for('submit.edit', submission_id=submission['id']) if submission else url_for('submit.upload') }}" method="post" class="Form submitForm" enctype="multipart/form-data">
+                                <fieldset>
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+{% include "submit/_metadata_fields.html" %}
+
+                                    <h3>Files</h3>
+                                    {% set files = submission['files'] if submission else {} %}
+
+                                    <label for="file">File: <span class="mark">*</span></label>
+                                    {{ m.error('file') }}
+                                    {% if files.get('file') %}
+                                    <span class="current">{{ m.staged_file(submission, files['file']) }}
+                                        <label class="forCheckbox"><input type="checkbox" name="remove_file" value="1"/> Remove</label></span>
+                                    {% endif %}
+                                    <input type="file" id="file" name="file"/>
+                                    <span class="hint">{% for ext in allowed_extensions %}.{{ ext }}{{ ', ' if not loop.last }}{% endfor %}. Not needed with a latest release URL.{% if files.get('file') %} Choosing a file replaces the one above.{% endif %}</span>
+
+                                    <label for="icon">Icon (PNG): <span class="mark">*</span></label>
+                                    {{ m.error('icon') }}
+                                    {% if files.get('icon') %}
+                                    <span class="current">
+                                        <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=files['icon']['id']) }}" width="46" height="46" alt="Icon"/>
+                                        {{ m.staged_file(submission, files['icon']) }}
+                                        <label class="forCheckbox"><input type="checkbox" name="remove_icon" value="1"/> Remove</label></span>
+                                    {% endif %}
+                                    <input type="file" id="icon" name="icon" accept="image/png"/>
+                                    <span class="hint">Square, up to 256×256.{% if types_without_icons %} Not used for {{ types_without_icons|join(', ') }}.{% endif %}</span>
+
+                                    <label for="screenshots">Screenshots (JPEG, up to {{ max_screenshots }}):</label>
+                                    {{ m.error('screenshots') }}
+                                    {% for row in files.get('screenshots', []) %}
+                                    <span class="current">{{ loop.index }}. {{ m.staged_file(submission, row) }}
+                                        <label class="forCheckbox"><input type="checkbox" name="remove_screenshot" value="{{ row['id'] }}"/> Remove</label></span>
+                                    {% endfor %}
+                                    <input type="file" id="screenshots" name="screenshots" multiple="multiple" accept="image/jpeg"/>
+                                    {% if files.get('screenshots') %}<span class="hint">New screenshots are added after these.</span>{% endif %}
+
+                                    <label for="addon_file">Extra file:</label>
+                                    {{ m.error('addon_file') }}
+                                    {% if files.get('addon') %}
+                                    <span class="current">{{ m.staged_file(submission, files['addon']) }}
+                                        <label class="forCheckbox"><input type="checkbox" name="remove_addon" value="1"/> Remove</label></span>
+                                    {% endif %}
+                                    <input type="file" id="addon_file" name="addon_file"/>
+                                    <span class="hint">Optional, like a data file or a patch, described by the extra file text.</span>
+
+                                    <br/><br/>
+                                    {% if not submission %}
+                                    <input type="submit" class="Btn" value="Upload"/>
+                                    {% elif submission['status'] == 'draft' %}
+                                    <input type="submit" class="Btn" name="send" value="Send for review"/>
+                                    <input type="submit" class="Btn" name="save" value="Save draft"/>
+                                    {% else %}
+                                    <input type="submit" class="Btn" name="save" value="Save changes"/>
+                                    {% endif %}
+                                </fieldset>
+                            </form>
+                        </div>
+                        {% if submission %}
+                        <p><a href="{{ url_for('submit.view', submission_id=submission['id']) }}" class="linkButton">Back to the submission</a></p>
+                        {% endif %}
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('submit.submissions') }}">My submissions</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

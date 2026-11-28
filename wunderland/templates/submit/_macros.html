@@ -1,0 +1,24 @@
+{# Shared by the submission and admin pages. Import "with context": errors and values come from the page. -#}
+{% macro error(name) -%}
+{% if errors and errors.get(name) %}<span class="fieldError">{{ errors[name] }}</span><br/>{% endif %}
+{%- endmacro %}
+
+{% macro staged_file(submission, row, endpoint='submit.file') -%}
+{{ row['original_name'] }} ({{ row['size'] | naturalsize }})
+{% if submission['status'] in ('draft', 'pending', 'rejected', 'withdrawn') %}
+<a href="{{ url_for(endpoint, submission_id=submission['id'], file_id=row['id']) }}" class="linkButton">{{ 'View' if row['kind'] in ('icon', 'screenshot') else 'Download' }}</a>
+{% endif %}
+{%- endmacro %}
+
+{% macro still_missing_list(problems) -%}
+{% if problems %}
+<div class="missing">
+    <b>Still missing before it can be sent for review:</b>
+    <ul>
+        {% for message in problems.values() %}
+        <li>{{ message }}</li>
+        {% endfor %}
+    </ul>
+</div>
+{% endif %}
+{%- endmacro %}

@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% import "submit/_macros.html" as m with context %}
+
+{% set noindex = true %}
+
+{% block title %}{{ submission['title'] or 'Untitled draft' }} • My submissions • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>{{ submission['title'] or 'Untitled draft' }}</h1>
+                        <p>Status: <b>{{ submission_status(submission['status']) }}</b>
+                        {% if submission['status'] == 'approved' and submission['content_id'] %}
+                        · <a href="{{ url_for('store.item', content_id=submission['content_id']) }}">See it in the store</a>
+                        {% endif %}
+                        </p>
+                        {% if submission['status'] == 'rejected' and submission['reviewer_note'] %}
+                        <div class="reviewerNote"><b>The reviewer's reason:</b><br/>{{ submission['reviewer_note'] | nl2br }}</div>
+                        {% endif %}
+                        {{ m.still_missing_list(still_missing) }}
+
+                        <table class="details">
+                            <tr><th>Category</th><td>{% if submission['category'] %}{{ submission['content_type']['name'] }} / {{ submission['category']['name'] }}{% endif %}</td></tr>
+                            <tr><th>Platforms</th><td>{% for platform_id in submission['platforms'] %}{{ platform_names.get(platform_id, platform_id) }}{{ ', ' if not loop.last }}{% endfor %}</td></tr>
+                            <tr><th>Publisher</th><td>{{ submission['publisher'] or '' }}</td></tr>
+                            <tr><th>Version</th><td>{{ submission['version'] or '' }}</td></tr>
+                            {% if submission['uid'] %}<tr><th>UID</th><td>{{ submission['uid'] }}</td></tr>{% endif %}
+                            {% if submission['latest_url'] %}<tr><th>Latest release</th><td>{{ submission['latest_url'] }}</td></tr>{% endif %}
+                            <tr><th>Description</th><td>{{ (submission['description'] or '') | nl2br }}</td></tr>
+                            {% if submission['addon_text'] %}<tr><th>Extra file text</th><td>{{ submission['addon_text'] | nl2br }}</td></tr>{% endif %}
+                            {% if submission['submitter_note'] %}<tr><th>Your notes</th><td>{{ submission['submitter_note'] | nl2br }}</td></tr>{% endif %}
+                            <tr><th>Sent</th><td>{{ submission['created_at'].strftime('%Y-%m-%d %H:%M') }}</td></tr>
+                        </table>
+
+                        <h3>Files</h3>
+                        {% set files = submission['files'] %}
+                        <table class="details">
+                            {% if files['file'] %}<tr><th>File</th><td>{{ m.staged_file(submission, files['file']) }}</td></tr>{% endif %}
+                            {% if files['icon'] %}<tr><th>Icon</th><td>{{ m.staged_file(submission, files['icon']) }}</td></tr>{% endif %}
+                            {% if submission['no_icon'] %}<tr><th>Icon</th><td>None (the store's default)</td></tr>{% endif %}
+                            {% for row in files['screenshots'] %}<tr><th>Screenshot {{ loop.index }}</th><td>{{ m.staged_file(submission, row) }}</td></tr>{% endfor %}
+                            {% if files['addon'] %}<tr><th>Extra file</th><td>{{ m.staged_file(submission, files['addon']) }}</td></tr>{% endif %}
+                            {% if not (files['file'] or files['icon'] or files['screenshots'] or files['addon']) %}<tr><td>No files.</td></tr>{% endif %}
+                        </table>
+
+                        <p class="actions">
+                            {% if submission['status'] in ('draft', 'pending') %}
+                            <a href="{{ url_for('submit.edit', submission_id=submission['id']) }}" class="linkButton">Edit</a>
+                            {% endif %}
+                        </p>
+                        {% if submission['status'] in ('draft', 'pending') %}
+                        <form action="{{ url_for('submit.withdraw', submission_id=submission['id']) }}" method="post" class="inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <input type="submit" class="Btn" value="{{ 'Delete draft' if submission['status'] == 'draft' else 'Withdraw' }}"/>
+                        </form>
+                        {% elif submission['status'] == 'rejected' %}
+                        <form action="{{ url_for('submit.again', submission_id=submission['id']) }}" method="post" class="inline">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                            <input type="submit" class="Btn" value="Submit again"/>
+                        </form>
+                        {% endif %}
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('submit.submissions') }}">My submissions</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

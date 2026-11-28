@@ -18,6 +18,9 @@
                         <h1>Username: {{ g.user['username'] }}</h1>
                         <h1>Email: {{ g.user['email'] }}</h1>
 
+                        <p><a href="{{ url_for('submit.submissions') }}" class="linkButton">My submissions</a>
+                        <a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
+
                         <h1><b>Change password:</b></h1>
 
                         <form action="{{ url_for('auth.change_password') }}" method="POST" id="changePasswordForm" onsubmit="return validateChangePasswordForm()">
