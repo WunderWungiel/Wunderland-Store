@@ -1,6 +1,6 @@
 # Web management, phase 2: edit published content
 
-Status: in progress; steps 1–3 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
+Status: in progress; steps 1–4 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
 
 Goal: fix published items from `/admin/` instead of pgAdmin and copying files by hand: metadata, visibility,
 replacing and renaming files, screenshots. Every change is logged. Same rules as phase 1: legacy look, no
@@ -108,6 +108,10 @@ the JSON API's `PATCH /content/{id}` will call later.
   item using them (same warning as 3.2).
 - **Remove** (extra file, icon, main file when `latest_url` is set): the row is cleared (`icon` back to `Store.png`)
   and the file deleted **only if no other row uses it**.
+- Built (step 4): items sharing a prefix share the files, so they share the count: every change sets
+  `screenshot_count` for all of them. Re-pointing an item with no screenshots at a prefix takes the files that are
+  there (1, 2, ... while they exist). A prefix rename needs every file on disk; a missing screenshot is removed
+  first. A move or replace also moves `updated_at` on, like a file replace.
 - `flask clean` also deletes `*.tmp` files under `content_dir` older than a day (left by a crash).
 - Built (step 3): one form per slot, a name field plus an upload, so `.../names` became part of `.../files`.
   An upload under a new name for an item whose old file no other item uses deletes the old file after the commit

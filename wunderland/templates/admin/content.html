@@ -89,11 +89,69 @@
                         </table>
 
                         <h3 id="screenshots">3. Screenshots</h3>
-                        <table class="details">
-                            <tr><th>Prefix</th><td>{{ item['screenshot_prefix'] or 'None' }}</td></tr>
-                            <tr><th>Screenshots</th><td>{{ item['screenshot_count'] }}{% if missing_screenshots %} · <span class="taken">missing: {{ missing_screenshots | join(', ') }}</span>{% endif %}</td></tr>
+                        {% if errors.get('screenshots') %}<span class="fieldError">{{ errors['screenshots'] }}</span><br/>{% endif %}
+                        {% if prefix_users %}<p><b>Prefix also used by:</b> {% for user in prefix_users %}<a href="{{ url_for('admin.edit', content_id=user['id']) }}">{{ user['title'] }}</a>{{ ', ' if not loop.last }}{% endfor %}
+                            <span class="hint">They share these files, so every change here applies to them too.</span></p>{% endif %}
+                        <form action="{{ url_for('admin.edit_screenshots', content_id=item['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                <input type="hidden" name="action" value="prefix"/>
+                                {% if errors.get('screenshot_prefix') %}<span class="fieldError">{{ errors['screenshot_prefix'] }}</span><br/>{% endif %}
+                                <label for="screenshot_prefix">Prefix:</label>
+                                <input type="text" id="screenshot_prefix" name="screenshot_prefix" value="{{ typed_prefix }}" placeholder="{{ prefix_placeholder }}" maxlength="64"/>
+                                {% if errors.get('screenshots_share') %}
+                                <label class="forCheckbox"><input type="checkbox" name="screenshots_share" value="1"/> Share it with {{ errors['screenshots_share'] }}</label>
+                                {% endif %}
+                                <input type="submit" class="Btn" value="Save prefix"/>
+                                <span class="hint">Files are screenshots/&lt;prefix&gt;&lt;number&gt;.jpg. A prefix whose files exist is used as it is; otherwise the files are renamed.</span>
+                            </fieldset>
+                        </form>
+                        <table class="details screenshots">
+                            {% for shot in screenshots %}
+                            <tr>
+                                <th>{{ shot['number'] }}</th>
+                                <td>
+                                    {% if shot['on_disk'] %}<a href="{{ url_for('content', filename='screenshots/' ~ shot['name']) }}"><img src="{{ url_for('content', filename='screenshots/' ~ shot['name']) }}" height="80" alt="Screenshot {{ shot['number'] }}"/></a><br/>{{ shot['name'] }}
+                                    {% else %}{{ shot['name'] }} · <span class="taken">missing</span>{% endif %}
+                                    <br/>
+                                    {% for direction, label, allowed in (('up', 'Up', not loop.first), ('down', 'Down', not loop.last)) if allowed %}
+                                    <form action="{{ url_for('admin.edit_screenshot', content_id=item['id'], number=shot['number'], action='move') }}" method="post" class="inline">
+                                        {{ csrf() }}<input type="hidden" name="direction" value="{{ direction }}"/><input type="submit" class="Btn" value="{{ label }}"/>
+                                    </form>
+                                    {% endfor %}
+                                    <form action="{{ url_for('admin.edit_screenshot', content_id=item['id'], number=shot['number'], action='remove') }}" method="post" class="inline">
+                                        {{ csrf() }}<input type="submit" class="Btn" value="Remove"/>
+                                    </form>
+                                    <form action="{{ url_for('admin.edit_screenshot', content_id=item['id'], number=shot['number'], action='replace') }}" method="post" enctype="multipart/form-data" class="inline">
+                                        {{ csrf() }}<input type="file" name="screenshot" accept=".jpg,.jpeg,image/jpeg"/><input type="submit" class="Btn" value="{{ 'Replace' if shot['on_disk'] else 'Upload' }}"/>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% else %}
+                            <tr><td>No screenshots.</td></tr>
+                            {% endfor %}
+                            {% for name in screenshot_extras %}
+                            <tr>
+                                <th>–</th>
+                                <td><img src="{{ url_for('content', filename='screenshots/' ~ name) }}" height="80" alt=""/><br/>{{ name }} · on disk, not shown
+                                    {% if loop.first %}
+                                    <form action="{{ url_for('admin.edit_screenshots', content_id=item['id']) }}" method="post" class="inline">
+                                        {{ csrf() }}<input type="hidden" name="action" value="include"/><input type="submit" class="Btn" value="Include"/>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
                         </table>
-                        <p class="hint">Changing screenshots here comes next; until then they're changed on the server.</p>
+                        {% if screenshots|length < max_screenshots %}
+                        <form action="{{ url_for('admin.edit_screenshots', content_id=item['id']) }}" method="post" enctype="multipart/form-data" class="inline">
+                            {{ csrf() }}
+                            <input type="hidden" name="action" value="add"/>
+                            <input type="file" name="screenshots" multiple="multiple" accept=".jpg,.jpeg,image/jpeg"/>
+                            <input type="submit" class="Btn" value="Add screenshots"/>
+                            <span class="hint">JPEG, up to {{ max_screenshots }} in all; added after the last one.</span>
+                        </form>
+                        {% endif %}
 
                         {% include "admin/_history.html" %}
                     </div>

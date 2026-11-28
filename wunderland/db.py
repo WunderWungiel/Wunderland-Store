@@ -334,7 +334,7 @@ def update_content(content_id, values, platforms=None, cursor=None):
 
 
 # Name columns, by the slots that share them: a file name can be a main file and an extra file.
-NAME_COLUMNS = {'files': ('file', 'addon_file'), 'icons': ('icon',)}
+NAME_COLUMNS = {'files': ('file', 'addon_file'), 'icons': ('icon',), 'screenshots': ('screenshot_prefix',)}
 _NAME_SELECT = ("SELECT id, title, visible, file, addon_file, icon, latest_url, screenshot_prefix, screenshot_count "
                 "FROM content")
 
@@ -345,7 +345,10 @@ def _name_condition(directory, names):
 
 
 def rows_using(directory, name, exclude_id=None, cursor=None):
-    """id and title of the items whose name columns for directory ('files' or 'icons') hold name."""
+    """id and title of the items whose name columns for directory ('files', 'icons', 'screenshots') hold name.
+
+    For 'screenshots' the name is a screenshot prefix.
+    """
     condition, params = _name_condition(directory, [name])
     query = f"SELECT id, title FROM content WHERE ({condition})"
     if exclude_id is not None:
@@ -385,6 +388,13 @@ def rename_in_rows(cursor, directory, old, new):
         cursor.execute(f"UPDATE content SET {column} = %s WHERE {column} = %s RETURNING id", (new, old))
         changed.update(row['id'] for row in cursor.fetchall())
     return sorted(changed)
+
+
+def set_screenshot_count(cursor, prefix, count):
+    """Set the screenshot count of every item using prefix; returns their ids."""
+    cursor.execute("UPDATE content SET screenshot_count = %s WHERE screenshot_prefix = %s RETURNING id",
+                   (count, prefix))
+    return sorted(row['id'] for row in cursor.fetchall())
 
 
 def touch_content(cursor, content_ids):

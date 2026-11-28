@@ -719,7 +719,7 @@ def _run_editing_checks(run, ids, admin, user, content_id, content):
         'Edit: Smoke Upload 2.0', 'files/Smoke-Renamed.sisx · on disk', 'Approved</b> by smokeadmin',
         f"/admin/submissions/{ids['submission_id']}"])
     run.check(admin, 'GET', f"/admin/content/{ids['content_id']}", 200, contains=[
-        'added before submissions existed', 'class="taken">missing', 'missing: 1'])
+        'added before submissions existed', 'class="taken">missing', f'{PREFIX}1.jpg · <span class="taken">missing'])
     run.check(admin, 'GET', '/admin/content/999999', 404)
     run.check(admin, 'GET', f'/item/{content_id}', 200, contains=f'/admin/content/{content_id}"')
     with app.test_client() as anonymous:
@@ -901,7 +901,76 @@ def _run_file_checks(run, ids, admin, content_id, content, link_only):
     run.verify('a failed rename or replace is undone on disk', lambda: (
         read(path('files', 'Smoke-Final.sis')) == b'new sis bytes'
         and not os.path.exists(path('files', 'Smoke-Failed.sis')) and item(content_id)['file'] == 'Smoke-Final.sis'
-        and not no_temp_files(content)) or (sorted(os.listdir(os.path.join(content, 'files'))), item(content_id)['file']))
+        and not no_temp_files(content)) or (
+        sorted(os.listdir(os.path.join(content, 'files'))), item(content_id)['file']))
+    _run_screenshot_checks(run, ids, admin, content_id, content, link_only)
+
+
+def _run_screenshot_checks(run, ids, admin, content_id, content, link_only):
+    """The Screenshots section: add, move, remove, replace, include, rename and re-point the prefix."""
+    def post(target, status, path='', contains=None, **fields):
+        data = {'csrf_token': csrf_token(admin), **fields}
+        return run.check(admin, 'POST', f'/admin/content/{target}/screenshots{path}', status, data=data,
+                         contains=contains)
+
+    def shots(prefix, count):
+        return [read(os.path.join(content, 'screenshots', f'{prefix}{n}.jpg')) for n in range(1, count + 1)]
+
+    def item(target):
+        return db.get_item(target, include_hidden=True)
+
+    prefix = item(content_id)['screenshot_prefix']
+    run.verify('the published item starts with two screenshots', lambda: (
+        prefix == 'SmokeRenamed' and shots(prefix, 2) == [jpeg(b'two'), jpeg(b'one')]) or prefix)
+    post(content_id, 302, action='add', screenshots=[upload('a.jpg', jpeg(b'three')), upload('b.jpg', jpeg(b'four'))])
+    post(content_id, 400, action='add', screenshots=[upload('a.jpg', png())], contains='must be JPEG')
+    post(content_id, 302, '/1/move', direction='down')
+    run.verify('adding and moving screenshots: the bytes follow', lambda: (
+        item(content_id)['screenshot_count'] == 4
+        and shots(prefix, 4) == [jpeg(b'one'), jpeg(b'two'), jpeg(b'three'), jpeg(b'four')])
+        or (item(content_id)['screenshot_count'], shots(prefix, 4)))
+    post(content_id, 400, '/1/move', direction='up', contains='can&#39;t move further')
+    post(content_id, 302, '/2/remove')
+    run.verify('removing the middle screenshot renumbers the rest', lambda: (
+        item(content_id)['screenshot_count'] == 3 and shots(prefix, 3) == [jpeg(b'one'), jpeg(b'three'), jpeg(b'four')]
+        and not os.path.exists(os.path.join(content, 'screenshots', f'{prefix}4.jpg')) and not no_temp_files(content))
+        or (item(content_id)['screenshot_count'], no_temp_files(content)))
+    post(content_id, 302, '/1/replace', screenshot=upload('new.jpg', jpeg(b'new one')))
+    post(content_id, 400, '/9/remove', contains='no screenshot 9')
+
+    # A screenshot missing on disk can be removed; a file past the count can be included.
+    os.remove(os.path.join(content, 'screenshots', f'{prefix}3.jpg'))
+    run.check(admin, 'GET', f'/admin/content/{content_id}', 200,
+              contains=f'{prefix}3.jpg · <span class="taken">missing')
+    post(content_id, 302, '/3/remove')
+    with open(os.path.join(content, 'screenshots', f'{prefix}3.jpg'), 'xb') as extra:
+        extra.write(jpeg(b'extra'))
+    run.check(admin, 'GET', f'/admin/content/{content_id}', 200, contains=f'{prefix}3.jpg · on disk, not shown')
+    post(content_id, 400, action='add', screenshots=[upload('a.jpg', jpeg(b'five'))], contains='include it first')
+    post(content_id, 302, action='include')
+    run.verify('a missing screenshot is removed and an extra one included', lambda: (
+        item(content_id)['screenshot_count'] == 3
+        and shots(prefix, 3) == [jpeg(b'new one'), jpeg(b'three'), jpeg(b'extra')])
+        or item(content_id)['screenshot_count'])
+
+    # Renaming the prefix moves every file; another item can then share it.
+    post(content_id, 400, action='prefix', screenshot_prefix='bad.prefix', contains='Prefix: up to 64')
+    post(content_id, 302, action='prefix', screenshot_prefix='SmokeShots')
+    run.verify('renaming the prefix moves the files', lambda: (
+        item(content_id)['screenshot_prefix'] == 'SmokeShots'
+        and shots('SmokeShots', 3) == [jpeg(b'new one'), jpeg(b'three'), jpeg(b'extra')]
+        and not os.path.exists(os.path.join(content, 'screenshots', f'{prefix}1.jpg'))) or item(content_id))
+    run.check(admin, 'GET', f'/content/{content_id}/images', 200,
+              contains='/static/content/screenshots/SmokeShots3.jpg')
+    post(link_only, 400, action='prefix', screenshot_prefix='SmokeShots', contains=['is used by', 'Share it with'])
+    post(link_only, 302, action='prefix', screenshot_prefix='SmokeShots', screenshots_share='1')
+    post(link_only, 302, '/3/remove')
+    run.verify('a shared prefix: re-pointing takes the files, a change applies to both items', lambda: (
+        item(link_only)['screenshot_prefix'] == 'SmokeShots'
+        and item(link_only)['screenshot_count'] == item(content_id)['screenshot_count'] == 2
+        and [row[0] for row in content_log_rows(link_only)][-2:] == ['repoint', 'screenshots']
+        and content_log_rows(content_id)[-1][0] == 'screenshots' and not no_temp_files(content))
+        or (item(link_only)['screenshot_count'], item(content_id)['screenshot_count'], content_log_rows(link_only)))
     run.verify('no temp files are left in the content directory', lambda: not no_temp_files(content)
                or no_temp_files(content))
 

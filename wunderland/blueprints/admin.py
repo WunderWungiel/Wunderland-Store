@@ -450,15 +450,29 @@ def render_edit(item, errors=None, status=200):
             'removable': bool(name) and (slot != 'file' or bool(item['latest_url'])),
             'accept': '.png,image/png' if slot == 'icon' else '',
         })
+    prefix = item['screenshot_prefix']
+    screenshots = []
+    for number in range(1, item['screenshot_count'] + 1):
+        on_disk = bool(prefix) and os.path.isfile(editing.screenshot_path(prefix, number))
+        screenshots.append({'number': number, 'name': editing.screenshot_name(prefix, number), 'on_disk': on_disk})
+    if request.endpoint == 'admin.edit_screenshots' and request.form.get('action') == 'prefix':
+        typed_prefix = request.form.get('screenshot_prefix', '')
+    else:
+        typed_prefix = prefix or ''
     return render_template(
         "admin/content.html",
         item=item,
+        screenshots=screenshots,
+        screenshot_extras=[editing.screenshot_name(prefix, number) for number in editing.screenshot_extras(item)],
+        prefix_users=db.rows_using('screenshots', prefix, exclude_id=item['id']) if prefix else [],
+        typed_prefix=typed_prefix,
+        prefix_placeholder='' if prefix else editing.default_screenshot_prefix(item),
+        max_screenshots=setting('max_screenshots'),
         values=values,
         errors=errors or {},
         slots=slots,
         default_icon=editing.DEFAULT_ICON,
         missing=missing,
-        missing_screenshots=[label.split()[1] for label in missing if label.startswith('screenshot ')],
         version_warning=uploads.version_warning(item['version']),
         submissions=db.get_submissions_for_content(item['id']),
         history=history(content_id=item['id']),
@@ -535,3 +549,36 @@ def edit_files(content_id):
     flash_messages([], warnings)
     flash(message, "info" if message == "Nothing changed." else "success")
     return back_to_content(content_id, 'files')
+
+
+def screenshot_result(content_id, result):
+    if result is None:
+        abort(404)
+    errors, message, warnings = result
+    if errors:
+        flash("Nothing was changed; see below.", "danger")
+        return render_edit(get_content_or_404(content_id), errors, 400)
+    flash_messages([], warnings)
+    flash(message, "info" if message == "Nothing changed." else "success")
+    return back_to_content(content_id, 'screenshots')
+
+
+@admin.route("/content/<int:content_id>/screenshots", methods=['POST'])
+@admin_required
+@helpers.accepts_uploads
+def edit_screenshots(content_id):
+    """Change the prefix, add screenshots, or include one on disk past the count."""
+    action = request.form.get('action')
+    if action not in ('prefix', 'add', 'include'):
+        abort(400)
+    return screenshot_result(content_id, editing.save_screenshots(
+        content_id, action, request.form, request.files, g.user['id']))
+
+
+@admin.route("/content/<int:content_id>/screenshots/<int:number>/<any(move, replace, remove):action>",
+             methods=['POST'])
+@admin_required
+@helpers.accepts_uploads
+def edit_screenshot(content_id, number, action):
+    return screenshot_result(content_id, editing.save_screenshots(
+        content_id, action, request.form, request.files, g.user['id'], number=number))

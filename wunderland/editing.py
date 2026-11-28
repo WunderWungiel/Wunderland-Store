@@ -10,7 +10,7 @@ import os
 import secrets
 
 from . import db, uploads
-from .config import CONTENT_DIR
+from .config import CONTENT_DIR, setting
 
 logger = logging.getLogger(__name__)
 
@@ -435,3 +435,257 @@ def remove_file(content_id, slot, admin_id):
 
     result = _transaction(content_id, directory, [seen], work)
     return result if result is None or isinstance(result, tuple) else (result, None)
+
+
+# Screenshots: screenshots/<prefix><n>.jpg for n = 1..screenshot_count (docs/management-phase2.md, 3.5)
+
+SCREENSHOT_ACTIONS = ('prefix', 'add', 'include', 'move', 'replace', 'remove')
+
+
+def screenshot_name(prefix, number):
+    return f"{prefix}{number}.jpg"
+
+
+def screenshot_path(prefix, number):
+    return content_path('screenshots', screenshot_name(prefix, number))
+
+
+def screenshot_extras(row):
+    """Numbers past the count whose files are on disk (consecutive from count + 1): not shown in the store."""
+    extras = []
+    prefix = row['screenshot_prefix']
+    number = (row['screenshot_count'] or 0) + 1
+    while prefix and os.path.isfile(screenshot_path(prefix, number)):
+        extras.append(number)
+        number += 1
+    return extras
+
+
+def default_screenshot_prefix(row, cursor=None):
+    """A free prefix for an item without one: its icon's name, else one from the title."""
+    icon = row['icon'] if row['icon'] != DEFAULT_ICON else None
+    base = os.path.splitext(icon)[0] if icon and uploads.PREFIX_PATTERN.fullmatch(os.path.splitext(icon)[0]) \
+        else uploads.suggest_prefix(row['title'])
+    prefix = base
+    for number in range(2, 100):
+        if not db.rows_using('screenshots', prefix, cursor=cursor) and not os.path.lexists(screenshot_path(prefix, 1)):
+            break
+        prefix = f"{base[:62]}{number}"
+    return prefix
+
+
+def _renumber(prefix, count, mapping, undo, after):
+    """Put screenshot old_number at new_number for each {new_number: old_number}; old numbers left out
+    are deleted after the commit. Every file whose number changes first goes to a temp name, so a crash
+    leaves temp files or a gap, never two files for one number. Missing files are skipped.
+    """
+    kept = set(mapping.values())
+    moving = sorted({old for new, old in mapping.items() if new != old} | (set(range(1, count + 1)) - kept))
+    temps = {}
+    for old in moving:
+        source = screenshot_path(prefix, old)
+        if not os.path.isfile(source):
+            continue
+        temp = _temp_path('screenshots', screenshot_name(prefix, old))
+        os.rename(source, temp)
+        temps[old] = temp
+        undo.append(lambda source=source, temp=temp: os.rename(temp, source))
+    for new, old in sorted(mapping.items()):
+        if new == old or old not in temps:
+            continue
+        destination = screenshot_path(prefix, new)
+        if os.path.lexists(destination):
+            raise FileError(f"screenshots/{screenshot_name(prefix, new)} is in the way; try again.", 'screenshots')
+        os.rename(temps[old], destination)
+        undo.append(lambda destination=destination, temp=temps[old]: os.rename(destination, temp))
+    for old in set(temps) - kept:
+        after.append(lambda temp=temps[old]: _remove(temp))
+
+
+def save_screenshots(content_id, action, form, files, admin_id, number=None):
+    """One action of the Screenshots section:
+
+    - prefix: a new prefix ('screenshot_prefix') renames the files (all of them must be on disk) for
+      every item using the prefix, or re-points this item when <new prefix>1.jpg exists ('screenshots_share'
+      needed when other items use it). With no screenshots, a re-point takes the files that are there.
+    - add: append the uploads in 'screenshots'; an item without a prefix gets one.
+    - include: count the first file past the count, which is on disk but not shown.
+    - move (number, form 'direction' up/down), replace (number, upload 'screenshot'), remove (number):
+      a missing file can be removed, which only renumbers the rest.
+
+    Changes apply to every item using the prefix: they share the files, so they share the count too.
+    Returns (errors, message, warnings), or None when the item is gone.
+    """
+    if action not in SCREENSHOT_ACTIONS:
+        raise ValueError(action)
+    field = 'screenshots'
+    warnings = []
+    typed = (form.get('screenshot_prefix') or '').strip()
+    uploads_list = [storage for storage in files.getlist('screenshots') if storage.filename]
+    replacement = files.get('screenshot')
+    if action == 'prefix':
+        field = 'screenshot_prefix'
+        if not typed:
+            return {field: "Give a prefix."}, None, []
+        if not uploads.PREFIX_PATTERN.fullmatch(typed):
+            return {field: "Prefix: up to 64 letters, digits, _ and -, starting with a letter or digit."}, None, []
+    if action == 'add':
+        if not uploads_list:
+            return {field: "Choose one or more JPEG screenshots."}, None, []
+        for storage in uploads_list:
+            error, _ = uploads.check_file('screenshot', storage)
+            if error:
+                return {field: error}, None, []
+    if action == 'replace':
+        if not replacement or not replacement.filename:
+            return {field: "Choose a JPEG screenshot."}, None, []
+        error, _ = uploads.check_file('screenshot', replacement)
+        if error:
+            return {field: error}, None, []
+
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        return None
+    seen = (item['screenshot_prefix'], item['screenshot_count'])
+
+    def work(cursor, rows, undo, after):
+        row = rows[content_id]
+        if (row['screenshot_prefix'], row['screenshot_count']) != seen:
+            raise FileError("The screenshots changed meanwhile; check them and try again.", field)
+        prefix, count = seen
+        sharers = [content_id] + [user['id'] for user in users_of(rows, 'screenshots', prefix, content_id)] \
+            if prefix else [content_id]
+        if number is not None and (not prefix or not 1 <= number <= count):
+            raise FileError(f"There's no screenshot {number}.", field)
+
+        def log_all(ids, **changes):
+            for target in ids:
+                db.log(cursor, admin_id, 'screenshots', content_id=target, changes={'prefix': prefix, **changes})
+
+        if action == 'prefix':
+            return _prefix(cursor, rows, row, prefix, count, undo, after)
+
+        if action == 'add':
+            new_prefix = prefix or default_screenshot_prefix(row, cursor)
+            if count + len(uploads_list) > setting('max_screenshots'):
+                raise FileError(f"Up to {setting('max_screenshots')} screenshots in all.", field)
+            if os.path.lexists(screenshot_path(new_prefix, count + 1)):
+                raise FileError(f"screenshots/{screenshot_name(new_prefix, count + 1)} is already on disk but not "
+                                "shown: include it first, or pick another prefix.", field)
+            for offset, storage in enumerate(uploads_list, 1):
+                path = screenshot_path(new_prefix, count + offset)
+                try:
+                    _write_new(path, storage)
+                except FileExistsError:
+                    raise FileError(f"screenshots/{screenshot_name(new_prefix, count + offset)} is in the way.",
+                                    field) from None
+                undo.append(lambda path=path: _remove(path))
+            new_count = count + len(uploads_list)
+            if prefix:
+                ids = db.set_screenshot_count(cursor, prefix, new_count)
+            else:
+                db.set_content_names(cursor, content_id, {'screenshot_prefix': new_prefix,
+                                                          'screenshot_count': new_count})
+                ids = [content_id]
+            for target in ids:
+                db.log(cursor, admin_id, 'screenshots', content_id=target, changes={
+                    'prefix': new_prefix, 'operation': 'add', 'count': [count, new_count]})
+            return {}, f"Added {len(uploads_list)} screenshot{'s' if len(uploads_list) > 1 else ''}.", []
+
+        if action == 'include':
+            if not prefix or not os.path.isfile(screenshot_path(prefix, count + 1)):
+                raise FileError("There's no screenshot past the last one to include.", field)
+            ids = db.set_screenshot_count(cursor, prefix, count + 1)
+            log_all(ids, operation='include', count=[count, count + 1])
+            return {}, f"Screenshot {count + 1} is shown now.", []
+
+        if action == 'replace':
+            path = screenshot_path(prefix, number)
+            temp = _temp_path('screenshots', screenshot_name(prefix, number))
+            size, sha256 = _write_new(temp, replacement)
+            undo.append(lambda: _remove(temp))
+            backup = None
+            if os.path.lexists(path):
+                backup = _temp_path('screenshots', screenshot_name(prefix, number))
+                _link(path, backup, field)
+                undo.append(lambda: _remove(backup))
+                after.append(lambda: _remove(backup))
+            os.replace(temp, path)
+            undo.append((lambda: os.replace(backup, path)) if backup else (lambda: _remove(path)))
+            db.touch_content(cursor, sharers)
+            log_all(sharers, operation='replace', number=number, size=size, sha256=sha256)
+            return {}, f"Screenshot {number} replaced.", []
+
+        if action == 'move':
+            other = number - 1 if form.get('direction') == 'up' else number + 1
+            if not 1 <= other <= count:
+                raise FileError("That screenshot can't move further.", field)
+            mapping = {position: position for position in range(1, count + 1)}
+            mapping[number], mapping[other] = other, number
+            _renumber(prefix, count, mapping, undo, after)
+            db.touch_content(cursor, sharers)
+            log_all(sharers, operation='move', number=[number, other])
+            return {}, f"Screenshot {number} moved {'up' if other < number else 'down'}.", []
+
+        # remove
+        mapping = {position: position if position < number else position + 1 for position in range(1, count)}
+        _renumber(prefix, count, mapping, undo, after)
+        ids = db.set_screenshot_count(cursor, prefix, count - 1)
+        log_all(ids, operation='remove', number=number, count=[count, count - 1])
+        return {}, f"Screenshot {number} removed.", []
+
+    def _prefix(cursor, rows, row, prefix, count, undo, after):
+        new = typed
+        field = 'screenshot_prefix'
+        if new == prefix:
+            return {}, "Nothing changed.", []
+        new_users = users_of(rows, 'screenshots', new, content_id)
+        if os.path.isfile(screenshot_path(new, 1)):
+            if new_users and not form.get('screenshots_share'):
+                titles = ', '.join(user['title'] for user in new_users)
+                raise FileError(f"The prefix {new} is used by {titles}. Tick \"Share it\" to use it here too.", field,
+                                screenshots_share=titles)
+            new_count = count
+            if count:
+                absent = [n for n in range(1, count + 1) if not os.path.isfile(screenshot_path(new, n))]
+                if absent:
+                    raise FileError(f"screenshots/{screenshot_name(new, absent[0])} is missing, and this item shows "
+                                    f"{count} screenshots.", field)
+            else:
+                new_count = len(screenshot_extras({'screenshot_prefix': new, 'screenshot_count': 0}))
+            db.set_content_names(cursor, content_id, {'screenshot_prefix': new, 'screenshot_count': new_count})
+            db.log(cursor, admin_id, 'repoint', content_id=content_id, changes={
+                'slot': 'screenshots', 'old_name': prefix, 'new_name': new, 'count': [count, new_count]})
+            return {}, f"Screenshots now come from the prefix {new} ({new_count}).", []
+        if new_users:
+            raise FileError(f"The prefix {new} is used by {new_users[0]['title']}, but {screenshot_name(new, 1)} "
+                            "is missing.", field)
+        if any(os.path.lexists(screenshot_path(new, n)) for n in range(1, count + 2)):
+            raise FileError(f"Files with the prefix {new} are in the way.", field)
+        absent = [n for n in range(1, count + 1) if not os.path.isfile(screenshot_path(prefix, n))]
+        if absent:
+            raise FileError(f"Screenshot {absent[0]} is missing, so the files can't be renamed: remove it first, "
+                            "or point at a prefix whose files exist.", field)
+        for n in range(1, count + 1):
+            destination = screenshot_path(new, n)
+            _link(screenshot_path(prefix, n), destination, field)
+            undo.append(lambda destination=destination: _remove(destination))
+        if prefix:
+            ids = db.rename_in_rows(cursor, 'screenshots', prefix, new)
+        else:
+            db.set_content_names(cursor, content_id, {'screenshot_prefix': new})
+            ids = [content_id]
+        for target in ids:
+            db.log(cursor, admin_id, 'rename', content_id=target, changes={
+                'slot': 'screenshots', 'old_name': prefix, 'new_name': new})
+
+        def remove_old():
+            if prefix and not db.rows_using('screenshots', prefix):
+                for n in range(1, count + 1):
+                    _remove(screenshot_path(prefix, n))
+        after.append(remove_old)
+        return {}, f"Screenshots renamed to the prefix {new}" + (
+            f" for {len(ids)} items." if len(ids) > 1 else "."), []
+
+    result = _transaction(content_id, 'screenshots', [seen[0], typed], work)
+    return result if result is None or isinstance(result, tuple) else (result, None, [])
