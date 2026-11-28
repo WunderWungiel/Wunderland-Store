@@ -3,9 +3,10 @@
 Where phase 1 of [management-plan.md](management-plan.md) stands, for picking it up in a new session.
 Read the plan first; this file only records progress, what differs from the plan, and what's left.
 
-Branch: `management-phase1` (not pushed). Smoke test: 271/271 passing at the last commit.
+Branch: `management-phase1` (not pushed). Smoke test: 282/282 passing at the last commit (283 with
+`allow_indexing: true`, which adds the prefixed robots check).
 
-## Done (plan section 8, steps 1–5)
+## Done (plan section 8, steps 1–8)
 
 | Step | Commit | What |
 |---|---|---|
@@ -14,6 +15,9 @@ Branch: `management-phase1` (not pushed). Smoke test: 271/271 passing at the las
 | 3 | `345ac04` | `wunderland/uploads.py`: validation, naming, staging, `save_form()`, `publish()`, reject/reopen/withdraw/copy |
 | 4 | `d166e39` | `submit` blueprint + `templates/submit/`, header "Upload" link, profile link, 413 page |
 | 5 | `3cf625a` | `admin` blueprint (`/admin`) + `templates/admin/`, header "Admin (n)" |
+| 6 | `0e4b806` | "Publish now" for admins on the upload form; old `/content/upload/direct` form removed; robots disallows `/admin/` and `/submissions` |
+| 7 | `99a14a5`, `547a607` | `clean` sweeping; `./submissions` mounted on app and clean; `.gitignore`; README and CLAUDE.md |
+| 8 | in `0e4b806`, `99a14a5` | Smoke tests for "Publish now" (admin, ignored for users, refused approval) and for `clean` |
 
 ## Where things are
 
@@ -47,39 +51,14 @@ Branch: `management-phase1` (not pushed). Smoke test: 271/271 passing at the las
   `db.get_item(..., include_hidden=True)`), and an approved hidden submission has a **Show in the store** button
   (`admin.show`, `db.set_content_visible`). Without these, hiding was only undoable in pgAdmin.
 - **Login `next=`** was added (the plan assumed it existed); `access.safe_next` allows local paths only.
-- **The old admin form** moved from `/content/upload` to `/content/upload/direct` so the new form could take the
-  URL. It goes away in step 6.
+- **Publish now** only exists on the new-upload form. If that upload comes back with errors it's a draft, and the
+  re-rendered edit form has no Publish now box: the admin sends it for review and approves it under `/admin/`.
+  A refused approval leaves it pending and redirects to `admin.review`.
+- **`clean` sweeps orphans only for directory names matching `[1-9][0-9]*`**, so a name like `007` can't make
+  `submission_dir()` point at another submission. It lists the directories before reading the IDs, so a submission
+  created in between isn't swept.
 
 ## Left to do
-
-### Step 6: "Publish now", remove the old form
-
-- Add a **Publish now** checkbox to `templates/submit/form.html` for admins only. In `submit.upload`, when it's
-  ticked by an admin and the submission came out pending, call `uploads.publish(submission_id, g.user['id'])`
-  (catch `PublishError`: flash it and redirect to `admin.review`, where the problems show), then redirect to
-  `store.item` with "Published.".
-- Delete `store.upload()`, `templates/upload.html`, the `/content/upload/direct` route, and the now unused imports
-  in `store.py` (`os`, `urlparse`, `secure_filename`, `CONTENT_DIR`).
-- `ROBOTS_DISALLOW` in `app.py`: add `/admin/` and `/submissions`; update the robots checks in the smoke test.
-
-### Step 7: sweeping, Docker, docs
-
-- `cli.clean`: delete staged directories under `SUBMISSIONS_DIR` with no row (`db.get_submission_ids()`), drafts
-  unchanged for `draft_retention_days` with their directories (`db.delete_stale_drafts()` returns the IDs), and the
-  staged files of expired rejected/withdrawn ones (`db.get_expired_submissions()`, then `uploads.delete_staged()`
-  and `db.delete_submission_files()`). Only directory names that are integers.
-- `compose.yaml`: `./submissions:/srv/submissions` on **app and clean** (clean deletes staged files).
-- `.gitignore`: `/submissions/`. `.dockerignore` is an allowlist, nothing to add.
-- README: applying `db/migrations/001_submissions.sql` to an existing DB (command is in the file's header), the
-  submissions directory (writable by `APP_UID`), temp-space needs for 1 GB uploads (plan 2.4), the new settings.
-- CLAUDE.md: the `submit` and `admin` blueprints, `uploads.py`, `access.py`, the submissions dir and its rule
-  (never under `content_dir`, served only through `submit.file`), migrations in `db/migrations/`.
-
-### Step 8: smoke tests still missing
-
-Already covered: everything in plan section 7 except **admin "Publish now"** and **`flask clean` removing an
-orphaned staging directory** (call the click command with `CliRunner` or `app.test_cli_runner()`, with
-`uploads.SUBMISSIONS_DIR` patched as `run_submission_checks` does).
 
 ### Step 9 (optional)
 
@@ -88,6 +67,8 @@ rows) and the preview (plan section 6).
 
 ### Also
 
+- `notify_submitters` is accepted by `config.py` and listed in `config.yaml.example`, but nothing reads it until
+  step 9. The README leaves it out.
 - The manual browser pass (desktop, and the Symbian browser for the user pages) hasn't been done. Pages were only
   checked through the smoke test.
 - Smoke test against a throwaway DB on the host Postgres (`psql -U postgres -h localhost`, no password):
