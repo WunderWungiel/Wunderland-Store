@@ -1,6 +1,7 @@
 # Web management, phase 2: edit published content
 
-Status: in progress; steps 1–4 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
+Status: done (steps 1–5 of section 7) on branch `management-phase2`; not merged. Smoke test 412/412. Not done: the
+manual browser pass, and applying `002_admin_log.sql` to the production database before deploying. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
 
 Goal: fix published items from `/admin/` instead of pgAdmin and copying files by hand: metadata, visibility,
 replacing and renaming files, screenshots. Every change is logged. Same rules as phase 1: legacy look, no

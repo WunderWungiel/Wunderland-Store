@@ -1,7 +1,7 @@
 # Web management plan
 
-Status: phase 1 done (see [management-handoff.md](management-handoff.md)); phase 2 planned in
-[management-phase2.md](management-phase2.md).
+Status: phases 1 and 2 done (see [management-handoff.md](management-handoff.md) and
+[management-phase2.md](management-phase2.md)).
 
 Goal: let admins run the store from the web UI instead of editing rows in pgAdmin and copying files into
 `content/` by hand. Phase 1 replaces the admin-only upload form with a submission flow: any logged-in user submits

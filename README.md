@@ -55,7 +55,16 @@ Admins can preview a submission's item page, built from its staged files, from t
 
 A large upload passes through disk several times: nginx buffers the request body, the app writes it to a temp file, then stages it, and approval copies it into `content/`. The first two are freed when the request ends, but with Docker they live inside the `proxy` and `app` containers, so the disk holding Docker's storage needs room for a few uploads of `max_upload_size` at once. Without Docker, the same goes for your proxy's body buffer and the app's temp directory (`TMPDIR`).
 
-`flask clean` (the daily `clean` service in Docker) deletes drafts unchanged for `draft_retention_days`, the staged files of submissions rejected or withdrawn more than `submission_retention_days` ago (the submission itself stays, with its reason), and staging directories whose submission no longer exists.
+`flask clean` (the daily `clean` service in Docker) deletes drafts unchanged for `draft_retention_days`, the staged files of submissions rejected or withdrawn more than `submission_retention_days` ago (the submission itself stays, with its reason), staging directories whose submission no longer exists, and temp files older than a day that an interrupted edit left in `content/`.
+
+## Editing published content
+
+Admins find every item, hidden ones too, under **Published content** in `/admin/` (`/admin/content`), with search and filters, including one for items whose files are missing on disk. An item's edit page (also linked from the item page) changes its metadata, hides or shows it, and manages its files and screenshots:
+
+- **Files** (main file, extra file, icon): upload to replace the file, type another name to rename it, or type the name of a file that's already there to point the item at it. Several items can use the same file; replacing or renaming it changes it for all of them, and pointing an item at a file another item uses needs **Share it** ticked. Renamed files aren't redirected, so old direct links to them stop working. `Store.png`, the default icon, is never renamed or replaced.
+- **Screenshots:** add, reorder, replace and remove them, include a file on disk that the item doesn't count yet, and rename or re-point the prefix.
+
+Every change, and every review decision, is logged in the `admin_log` table and shown as History on the item and the submission. A database created before this needs `db/migrations/002_admin_log.sql` (the command is in its header). Edits move the item up the store's "newest" list and count as an update for phones.
 
 ## Search engines
 

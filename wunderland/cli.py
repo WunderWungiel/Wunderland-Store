@@ -1,10 +1,11 @@
 import logging
 import os
 import re
+import time
 
 import click
 
-from . import db, uploads
+from . import db, editing, uploads
 from .config import setting
 
 logger = logging.getLogger(__name__)
@@ -12,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 @click.command()
 def clean():
-    """Delete expired unconfirmed users, expired sessions, and old or orphaned staged submission files."""
+    """Delete expired unconfirmed users, expired sessions, old or orphaned staged submission files,
+    and temp files a crash left in the content directory."""
     with db.pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute("DELETE FROM users WHERE confirmation_token_expires_at < NOW()")
@@ -33,6 +35,38 @@ def clean():
     orphans = sweep_orphaned_staging()
     logger.info("Deleted %d stale drafts, the staged files of %d rejected or withdrawn submissions "
                 "and %d staging directories without a submission", len(drafts), len(expired), orphans)
+
+    temp_files = sweep_content_temp_files()
+    logger.info("Deleted %d temp files older than a day in the content directory", temp_files)
+
+
+# Temp and backup names editing.py writes: a leading dot, which no content name has, and .tmp.
+TEMP_FILE_PATTERN = re.compile(r"\..+\.[0-9a-f]{16}\.tmp")
+TEMP_FILE_AGE = 24 * 60 * 60
+
+
+def sweep_content_temp_files():
+    """Remove editing.py's temp files older than a day from files/, icons/ and screenshots/; returns how many.
+
+    A finished or failed action removes its own; only a crash in the middle leaves one.
+    """
+    removed = 0
+    cutoff = time.time() - TEMP_FILE_AGE
+    for directory in ('files', 'icons', 'screenshots'):
+        path = os.path.join(editing.CONTENT_DIR, directory)
+        try:
+            entries = list(os.scandir(path))
+        except FileNotFoundError:
+            continue
+        for entry in entries:
+            if (TEMP_FILE_PATTERN.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff):
+                try:
+                    os.remove(entry.path)
+                    removed += 1
+                except FileNotFoundError:
+                    pass
+    return removed
 
 
 def sweep_orphaned_staging():

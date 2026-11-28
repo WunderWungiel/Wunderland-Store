@@ -25,6 +25,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from unittest import mock
 from urllib.parse import urlsplit
@@ -675,7 +676,21 @@ def _run_admin_checks(run, ids, staging, content, user):
         os.mkdir(os.path.join(staging, name))
         with open(os.path.join(staging, name, 'leftover'), 'wb') as leftover:
             leftover.write(b'leftover')
+    # Temp files a crash left in the content directory: only old ones in editing.py's format go.
+    temp_names = {'old': '.Old.sis.0123456789abcdef.tmp', 'fresh': '.Fresh.sis.0123456789abcdef.tmp',
+                  'other': '.notes.tmp'}
+    for key, name in temp_names.items():
+        with open(os.path.join(content, 'files', name), 'xb') as temp:
+            temp.write(b'temp')
+        if key != 'fresh':
+            two_days_ago = time.time() - 2 * 24 * 60 * 60
+            os.utime(os.path.join(content, 'files', name), (two_days_ago, two_days_ago))
     result = app.test_cli_runner().invoke(args=['clean'])
+    left = set(os.listdir(os.path.join(content, 'files')))
+    run.verify('flask clean deletes old temp files in the content directory', lambda: (
+        temp_names['old'] not in left and {temp_names['fresh'], temp_names['other']} <= left) or sorted(left))
+    for name in (temp_names['fresh'], temp_names['other']):
+        os.remove(os.path.join(content, 'files', name))
     rejected = db.get_submission(ignored_id)
     run.verify('flask clean sweeps stale drafts, expired files and orphaned staging', lambda: (
         result.exit_code == 0 and db.get_submission(copy_id) is None

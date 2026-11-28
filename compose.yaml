@@ -44,6 +44,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./config.yaml:/srv/config.yaml:ro
+      - ./content:/srv/content
       - ./submissions:/srv/submissions
     depends_on:
       app:
