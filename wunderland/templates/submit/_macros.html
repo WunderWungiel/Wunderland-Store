@@ -10,6 +10,16 @@
 {% endif %}
 {%- endmacro %}
 
+{% macro list_icon(submission) -%}
+{%- if submission['published_icon'] -%}
+{{ url_for('content', filename='icons/' ~ submission['published_icon']) }}
+{%- elif submission['icon_file_id'] and submission['status'] != 'approved' -%}
+{{ url_for('submit.file', submission_id=submission['id'], file_id=submission['icon_file_id']) }}
+{%- else -%}
+{{ url_for('content', filename='icons/Store.png') }}
+{%- endif -%}
+{%- endmacro %}
+
 {% macro still_missing_list(problems) -%}
 {% if problems %}
 <div class="missing">

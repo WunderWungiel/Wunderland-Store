@@ -1,5 +1,7 @@
 {% extends "base.html" %}
 
+{% import "submit/_macros.html" as m with context %}
+
 {% set noindex = true %}
 
 {% block title %}My submissions • Wunderland Store{% endblock %}
@@ -7,7 +9,7 @@
 {% block content %}
             <div id="views">
                 <div class="view">
-                    <div class="contentItem">
+                    <div class="contentItem listHeader">
                         <h1>My submissions</h1>
                         <p><a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
                     </div>
@@ -15,9 +17,7 @@
                         {% for submission in submissions %}
                         <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
                             <td class="thumbnail">
-                                {% if submission['icon_file_id'] and submission['status'] != 'approved' %}
-                                <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=submission['icon_file_id']) }}" width="46" height="46" alt=""/>
-                                {% endif %}
+                                <img src="{{ m.list_icon(submission) }}" width="46" height="46" alt=""/>
                             </td>
                             <td class="contentType">
                                 <h2 class="title">

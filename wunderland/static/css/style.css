@@ -121,3 +121,16 @@ form.inline {
     color: red;
     font-weight: bold;
 }
+
+/* Heading above a submission list: no gap before the first row */
+.contentItem.listHeader {
+    padding-bottom: 8px;
+}
+
+.listHeader p {
+    margin: 8px 0 0;
+}
+
+.contentList .contentType .title {
+    margin: 0 0 2px;
+}

@@ -714,11 +714,13 @@ _SUBMISSION_SELECT = """
                SELECT id FROM submission_files
                WHERE submission_id = submissions.id AND kind = 'icon'
            ) AS icon_file_id,
+           published.icon AS published_icon,
            COUNT(*) OVER() AS total
     FROM submissions
     LEFT JOIN users AS submitter ON submitter.id = submissions.user_id
     LEFT JOIN users AS reviewer ON reviewer.id = submissions.reviewed_by
     LEFT JOIN categories AS category ON category.id = submissions.category_id
+    LEFT JOIN content AS published ON published.id = submissions.content_id
 """
 
 
