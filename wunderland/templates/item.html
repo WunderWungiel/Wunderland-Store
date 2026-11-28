@@ -3,6 +3,7 @@
 {% set selected_content_type = item['content_type']['id'] %}
 {% set meta_description = item['meta_description']|truncate(160) %}
 {% set og_item = item %}
+{% set noindex = not item['visible'] %}
 
 {% block title %}{{ item['title'] }} • {{ item['content_type']['name'] }} • Wunderland Store{% endblock %}
 
@@ -17,6 +18,9 @@
 {% block content %}
             <div id="views">
                 <div class="view">
+                    {% if not item['visible'] %}
+                    <div class="alert alert-warning">Hidden: only admins can see this page.</div>
+                    {% endif %}
                     <div class="contentItem" id="{{ item['id'] }}">
                         <table class="contentInfo">
                             <tr>

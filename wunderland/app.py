@@ -10,8 +10,8 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 import humanize
 import psycopg
 
-from . import cli, csrf, db, helpers
-from .blueprints import api, auth, client, legacy, qtstore, store, submit
+from . import access, cli, csrf, db, helpers
+from .blueprints import admin, api, auth, client, legacy, qtstore, store, submit
 from .blueprints.api import error_response as api_error_response, is_api_request
 from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, MAX_UPLOAD_SIZE, config
 
@@ -37,6 +37,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+app.register_blueprint(admin, url_prefix='/admin')
 app.register_blueprint(api, url_prefix='/api/v1')
 app.register_blueprint(auth)
 app.register_blueprint(client)
@@ -98,6 +99,9 @@ def utility_processor():
         canonical_url=helpers.canonical_for_request,
         og_image_for=helpers.og_image_for,
         google_site_verification=GOOGLE_SITE_VERIFICATION,
+        is_admin=access.is_admin,
+        # Called by the header for admins only, so other pages don't pay for the query.
+        pending_submissions=lambda: db.count_submissions(['pending']),
     )
 
 

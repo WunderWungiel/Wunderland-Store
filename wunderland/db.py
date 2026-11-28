@@ -73,10 +73,10 @@ def _format_content(results):
     return results, total
 
 
-def get_item(content_id):
+def get_item(content_id, include_hidden=False):
     if content_id is None:
         return None
-    results, _ = get_content(content_id=content_id)
+    results, _ = get_content(content_id=content_id, include_hidden=include_hidden)
     return results[0] if results else None
 
 
@@ -165,7 +165,7 @@ def upload(title, category_id, publisher, version, icon, screenshot_prefix, scre
 
 
 def get_content(content_id=None, content_type_id=None, category_id=None, platforms=None, search=None, title=None, limit=None, offset=None, start=None, sort_by="updated_at", sort_order="DESC", exclude_content_id=None, random_order=False, content_ids=None, uid=None, updated_since=None,
-                uids=None):
+                uids=None, include_hidden=False):
 
     sort_fields = {key: value["column"] for key, value in VALID_SORT_FIELDS.items()}
 
@@ -196,7 +196,8 @@ def get_content(content_id=None, content_type_id=None, category_id=None, platfor
         ) AS content_rating ON TRUE
     """
 
-    where_clauses = ["content.visible = TRUE"]
+    # include_hidden is for admins only: everywhere else a hidden item doesn't exist.
+    where_clauses = [] if include_hidden else ["content.visible = TRUE"]
     params = []
 
     if platforms is not None:
@@ -284,6 +285,12 @@ def get_content(content_id=None, content_type_id=None, category_id=None, platfor
         with connection.cursor() as cursor:
             cursor.execute(query, params)
             return _format_content(cursor.fetchall())
+
+
+def set_content_visible(content_id, visible):
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("UPDATE content SET visible = %s WHERE id = %s", (visible, content_id))
 
 
 def get_rating_distribution(content_id):

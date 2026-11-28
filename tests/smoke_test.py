@@ -303,7 +303,9 @@ def run_submission_checks(run, ids):
             os.mkdir(os.path.join(content, directory))
         # The limit is checked on its own below; the other checks need more open submissions.
         with mock.patch.dict(config, {'max_pending_submissions': 50}):
-            _run_submission_checks(run, ids, staging, content)
+            client = _run_submission_checks(run, ids, staging, content)
+            if client:
+                _run_admin_checks(run, ids, staging, content, client)
 
 
 def _run_submission_checks(run, ids, staging, content):
@@ -392,7 +394,8 @@ def _run_submission_checks(run, ids, staging, content):
         # Moving a pending app to a theme category removes its icon.
         theme_form = {'csrf_token': csrf_token(client), 'title': 'Smoke Upload 2.0',
                       'category_id': str(ids['theme_category_id']), 'platforms': config['platforms']['client'][0],
-                      'publisher': 'Smoke Uploader', 'version': '2.00(1)', 'uid': '0xe0000009'}
+                      'publisher': 'Smoke Uploader', 'version': '2.00(1)', 'uid': '0xe0000009',
+                      'submitter_note': 'Tested on N95'}
         run.check(client, 'POST', f'/submissions/{submission_id}/edit', 302, data=theme_form,
                   location=f'/submissions/{submission_id}')
         run.verify('a theme category removes the staged icon', lambda: (
@@ -437,6 +440,128 @@ def _run_submission_checks(run, ids, staging, content):
         run.check(client, 'GET', f'/submissions/{draft_id}/edit', 302, location=f'/submissions/{draft_id}')
 
     ids['submission_id'] = submission_id
+    return client
+
+
+def read(path):
+    with open(path, 'rb') as source:
+        return source.read()
+
+
+def _run_admin_checks(run, ids, staging, content, user):
+    submission_id = ids['submission_id']
+    with app.test_client() as client:
+        run.check(client, 'GET', '/admin/', 302, location='/login?next=')
+    run.check(user, 'GET', '/admin/', 404)
+    run.check(user, 'GET', '/admin/submissions', 404)
+    run.check(user, 'GET', f'/admin/submissions/{submission_id}', 404)
+    run.check(user, 'POST', f'/admin/submissions/{submission_id}/approve', 404, data={'csrf_token': csrf_token(user)})
+
+    admin = app.test_client()
+    login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+    pending = db.count_submissions(['pending'])
+    run.check(admin, 'GET', '/home', 200, contains=f'Admin ({pending})')
+    run.check(admin, 'GET', '/admin/', 200, contains='Submissions waiting for review')
+    run.check(admin, 'GET', '/admin/submissions', 200, contains='Smoke Upload 2.0', lacks='Smoke No Icon')
+    run.check(admin, 'GET', '/admin/submissions?status=draft', 200, contains='Smoke No Icon')
+    run.check(admin, 'GET', '/admin/submissions?status=bogus', 404)
+    review = f'/admin/submissions/{submission_id}'
+    run.check(admin, 'GET', review, 200, contains=['Smoke Upload 2.0', 'Tested on N95', 'SmokeUpload',
+                                                   'content/files/SmokeUpload.sis', 'Approve'])
+    # An admin can read the staged files through the submitter's file URL.
+    submission = db.get_submission(submission_id)
+    run.check(admin, 'GET', f"/submissions/{submission_id}/files/{submission['files']['file']['id']}", 200,
+              contains='staged sis bytes')
+
+    # Naming, replacing the icon and reordering the screenshots.
+    run.check(admin, 'POST', f'{review}/naming', 400, data={
+        'csrf_token': csrf_token(admin), 'prefix': 'bad.prefix', 'file_name': '', 'addon_file_name': ''},
+        contains='Prefix: up to 64')
+    run.check(admin, 'POST', f'{review}/naming', 302, data={
+        'csrf_token': csrf_token(admin), 'prefix': 'SmokeRenamed', 'file_name': 'Smoke-Renamed.sisx',
+        'addon_file_name': ''})
+    run.check(admin, 'GET', review, 200, contains=['content/files/Smoke-Renamed.sisx',
+                                                   'content/screenshots/SmokeRenamed2.jpg'])
+    run.check(admin, 'POST', f'{review}/files', 302, data={
+        'csrf_token': csrf_token(admin), 'icon': upload('admin.png', png(32, 32))})
+    shots = submission['files']['screenshots']
+    run.check(admin, 'POST', f"{review}/screenshots/{shots[1]['id']}/move", 302, data={
+        'csrf_token': csrf_token(admin), 'direction': 'up'})
+    run.check(admin, 'POST', f'{review}/metadata', 302, data={
+        'csrf_token': csrf_token(admin), 'title': 'Smoke Upload 2.0', 'category_id': str(ids['category_id']),
+        'platforms': config['platforms']['client'][0], 'publisher': 'Smoke Uploader', 'version': '2.00(1)',
+        'description': 'Fixed by an admin', 'uid': '0xe0000009'})
+    submission = db.get_submission(submission_id)
+    run.verify('admin edits are saved', lambda: (
+        submission['description'], submission['files']['icon']['uploaded_by'],
+        [row['original_name'] for row in submission['files']['screenshots']]) == (
+        'Fixed by an admin', ids['admin_id'], ['two.jpg', 'one.jpg']) or repr(submission))
+
+    # Approve: files at their final names, staged copies gone; a second approval is refused.
+    response = run.check(admin, 'POST', f'{review}/approve', 302, data={'csrf_token': csrf_token(admin)},
+                         location='/item/')
+    submission = db.get_submission(submission_id)
+    content_id = submission['content_id']
+    run.verify('approval publishes the files under their final names', lambda: (
+        read(os.path.join(content, 'files', 'Smoke-Renamed.sisx')) == b'staged sis bytes'
+        and read(os.path.join(content, 'icons', 'SmokeRenamed.png')) == png(32, 32)
+        and read(os.path.join(content, 'screenshots', 'SmokeRenamed1.jpg')) == jpeg(b'two')
+        and read(os.path.join(content, 'screenshots', 'SmokeRenamed2.jpg')) == jpeg(b'one')
+        and not os.path.exists(os.path.join(staging, str(submission_id)))
+        and submission['status'] == 'approved' and submission['reviewed_by'] == ids['admin_id']) or (
+        sorted(os.listdir(os.path.join(content, 'files'))), submission['status']))
+    run.check(admin, 'GET', f'/item/{content_id}', 200, contains=['Smoke Upload 2.0', 'Smoke-Renamed.sisx'])
+    run.check(admin, 'POST', f'{review}/approve', 400, data={'csrf_token': csrf_token(admin)},
+              contains='already approved')
+    run.check(user, 'GET', f'/submissions/{submission_id}', 200, contains=['Published', f'/item/{content_id}'])
+
+    def new_submission(title, **overrides):
+        response = run.check(user, 'POST', '/content/upload', 302, location='/submissions/',
+                             data=submission_form(user, ids, title=title, **overrides))
+        return submission_id_from(response)
+
+    # A taken prefix blocks approval and leaves nothing behind.
+    conflict_id = new_submission('Smoke Conflict', file=upload('conflict.sis', b'conflict'))
+    run.check(admin, 'POST', f'/admin/submissions/{conflict_id}/naming', 302, data={
+        'csrf_token': csrf_token(admin), 'prefix': 'SmokeRenamed', 'file_name': '', 'addon_file_name': ''})
+    before = {directory: sorted(os.listdir(os.path.join(content, directory)))
+              for directory in ('files', 'icons', 'screenshots')}
+    run.check(admin, 'POST', f'/admin/submissions/{conflict_id}/approve', 400, data={'csrf_token': csrf_token(admin)},
+              contains=['already used by another item', 'Blocking approval'])
+    run.verify('a refused approval writes no files', lambda: before == {
+        directory: sorted(os.listdir(os.path.join(content, directory)))
+        for directory in ('files', 'icons', 'screenshots')} and db.get_submission(conflict_id)['status'] == 'pending'
+        or 'files changed')
+
+    # Reject needs a reason, which the submitter sees; reopening makes it pending again.
+    run.check(admin, 'POST', f'/admin/submissions/{conflict_id}/reject', 400, data={
+        'csrf_token': csrf_token(admin), 'reason': ' '}, contains='A reason is required.')
+    run.check(admin, 'POST', f'/admin/submissions/{conflict_id}/reject', 302, data={
+        'csrf_token': csrf_token(admin), 'reason': 'Smoke reason: prefix clash'})
+    run.check(user, 'GET', f'/submissions/{conflict_id}', 200, contains=['Rejected', 'Smoke reason: prefix clash',
+                                                                         'Submit again'])
+    run.check(user, 'GET', '/submissions', 200, contains='Smoke reason: prefix clash')
+    response = run.check(user, 'POST', f'/submissions/{conflict_id}/again', 302, data={'csrf_token': csrf_token(user)},
+                         location='/edit')
+    copy_id = submission_id_from(response)
+    run.verify('"Submit again" copies the metadata and staged files', lambda: (
+        lambda s: s['status'] == 'draft' and s['title'] == 'Smoke Conflict' and s['files']['file'] is not None
+        and s['files']['file']['token'] != db.get_submission(conflict_id)['files']['file']['token']
+        or repr(s))(db.get_submission(copy_id)))
+    run.check(admin, 'POST', f'/admin/submissions/{conflict_id}/reopen', 302, data={'csrf_token': csrf_token(admin)})
+    run.verify('reopening makes it pending', lambda: db.get_submission(conflict_id)['status'] == 'pending'
+               or db.get_submission(conflict_id)['status'])
+
+    # Approve hidden: only admins see the item until it's shown.
+    hidden_id = new_submission('Smoke Hidden Approval', file=upload('hiddenapp.sis', b'hidden'))
+    response = run.check(admin, 'POST', f'/admin/submissions/{hidden_id}/approve', 302,
+                         data={'csrf_token': csrf_token(admin), 'hide': '1'}, location='/item/')
+    item_path = urlsplit(response.headers['Location']).path if response is not None else '/item/0'
+    run.check(admin, 'GET', item_path, 200, contains=['Hidden: only admins', 'noindex'])
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', item_path, 404)
+        run.check(admin, 'POST', f'/admin/submissions/{hidden_id}/show', 302, data={'csrf_token': csrf_token(admin)})
+        run.check(anonymous, 'GET', item_path, 200, contains='Smoke Hidden Approval', lacks='Hidden: only admins')
 
 
 def csrf_token(client):

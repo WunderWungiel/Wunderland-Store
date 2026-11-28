@@ -20,6 +20,9 @@
                                 |
                                 <span>Logged in as: <a href="{{ url_for('auth.profile') }}">{{ g.user['username'] }}</a></span>
                                 | <a href="{{ url_for('submit.upload') }}">Upload</a>
+                                {% if is_admin() %}{% set pending = pending_submissions() %}
+                                | <a href="{{ url_for('admin.dashboard') }}">Admin{% if pending %} ({{ pending }}){% endif %}</a>
+                                {% endif %}
                                 {% endif %}
                                 {% if show_search_link|default(true) %}
                                 | <a href="{{ url_for('store.search') }}">Search</a>

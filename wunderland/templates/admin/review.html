@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% import "submit/_macros.html" as m with context %}
+
+{% set noindex = true %}
+
+{% block title %}Review: {{ submission['title'] or 'Untitled draft' }} • Admin • Wunderland Store{% endblock %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>{% endmacro %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>Review: {{ submission['title'] or 'Untitled draft' }}</h1>
+                        <table class="details">
+                            <tr><th>Status</th><td><b>{{ submission_status(submission['status']) }}</b>
+                                {% if content %}· <a href="{{ url_for('store.item', content_id=content['id']) }}">Item #{{ content['id'] }}</a>{% if not content['visible'] %} (hidden){% endif %}{% endif %}</td></tr>
+                            <tr><th>Submitted by</th><td>{{ submission['submitter_name'] or 'a deleted user' }}, {{ submission['created_at'].strftime('%Y-%m-%d %H:%M') }}</td></tr>
+                            {% if submission['reviewed_at'] %}<tr><th>Reviewed by</th><td>{{ submission['reviewer_name'] or 'a deleted user' }}, {{ submission['reviewed_at'].strftime('%Y-%m-%d %H:%M') }}</td></tr>{% endif %}
+                            <tr><th>Submitter's notes</th><td>{{ (submission['submitter_note'] or 'None') | nl2br }}</td></tr>
+                            {% if submission['reviewer_note'] %}<tr><th>Reason given</th><td>{{ submission['reviewer_note'] | nl2br }}</td></tr>{% endif %}
+                        </table>
+
+                        {% for warning in review_warnings %}<div class="alert alert-warning">{{ warning }}</div>{% endfor %}
+                        {% if problems %}
+                        <div class="missing">
+                            <b>Blocking approval:</b>
+                            <ul>{% for message in problems.values() %}<li>{{ message }}</li>{% endfor %}</ul>
+                        </div>
+                        {% endif %}
+
+                        <h3 id="metadata">1. Metadata</h3>
+                        {% if editable %}
+                        <form action="{{ url_for('admin.metadata', submission_id=submission['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+{% with show_note = false %}{% include "submit/_metadata_fields.html" %}{% endwith %}
+                                <br/><input type="submit" class="Btn" value="Save metadata"/>
+                            </fieldset>
+                        </form>
+                        {% else %}
+                        <table class="details">
+                            <tr><th>Category</th><td>{% if submission['category'] %}{{ submission['content_type']['name'] }} / {{ submission['category']['name'] }}{% endif %}</td></tr>
+                            <tr><th>Platforms</th><td>{% for platform_id in submission['platforms'] %}{{ platform_names.get(platform_id, platform_id) }}{{ ', ' if not loop.last }}{% endfor %}</td></tr>
+                            <tr><th>Publisher</th><td>{{ submission['publisher'] or '' }}</td></tr>
+                            <tr><th>Version</th><td>{{ submission['version'] or '' }}</td></tr>
+                            <tr><th>UID</th><td>{{ submission['uid'] or '' }}</td></tr>
+                            <tr><th>Latest release</th><td>{{ submission['latest_url'] or '' }}</td></tr>
+                            <tr><th>Description</th><td>{{ (submission['description'] or '') | nl2br }}</td></tr>
+                        </table>
+                        {% endif %}
+
+                        <h3 id="naming">2. Naming</h3>
+                        {% if editable %}
+                        <form action="{{ url_for('admin.naming', submission_id=submission['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                <label for="prefix">Prefix (icon and screenshot names):</label>
+                                {{ m.error('prefix') }}
+                                <input type="text" id="prefix" name="prefix" value="{{ naming['prefix'] }}" placeholder="{{ names['prefix'] }}" maxlength="64"/>
+                                <label for="file_name">Main file name:</label>
+                                {{ m.error('file_name') }}
+                                <input type="text" id="file_name" name="file_name" value="{{ naming['file_name'] }}" placeholder="{{ names['file_name'] or '' }}" maxlength="128"/>
+                                <label for="addon_file_name">Extra file name:</label>
+                                {{ m.error('addon_file_name') }}
+                                <input type="text" id="addon_file_name" name="addon_file_name" value="{{ naming['addon_file_name'] }}" placeholder="{{ names['addon_file_name'] or '' }}" maxlength="128"/>
+                                <span class="hint">Empty fields use the default shown in grey.</span>
+                                <br/><input type="submit" class="Btn" value="Save names"/>
+                            </fieldset>
+                        </form>
+                        {% endif %}
+                        <table class="details">
+                            <tr><th>Slot</th><th>Final path</th></tr>
+                            {% for slot in final_paths %}
+                            <tr><td>{{ slot['label'] }}</td><td>content/{{ slot['path'] }}{% if slot['taken'] and submission['status'] != 'approved' %} <span class="taken">taken</span>{% endif %}</td></tr>
+                            {% else %}
+                            <tr><td colspan="2">No files.</td></tr>
+                            {% endfor %}
+                        </table>
+
+                        <h3 id="files">3. Files</h3>
+                        {{ m.error('file') }}{{ m.error('addon_file') }}{{ m.error('icon') }}{{ m.error('screenshots') }}
+                        {% set files = submission['files'] %}
+                        <table class="details">
+                            {% for kind, input, label in (('file', 'file', 'File'), ('addon', 'addon_file', 'Extra file'), ('icon', 'icon', 'Icon')) %}
+                            <tr>
+                                <th>{{ label }}</th>
+                                <td>
+                                    {% if files[kind] %}
+                                    {% if kind == 'icon' %}<img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=files['icon']['id']) }}" width="46" height="46" alt="Icon"/><br/>{% endif %}
+                                    {{ m.staged_file(submission, files[kind]) }}<br/>
+                                    <span class="hint">SHA-256 {{ files[kind]['sha256'][:12] }} · uploaded by {{ 'an admin' if files[kind]['uploaded_by'] != submission['user_id'] else 'the submitter' }}</span>
+                                    {% elif kind == 'icon' and submission['no_icon'] %}None: the store's default icon
+                                    {% else %}None{% endif %}
+                                    {% if editable %}
+                                    <form action="{{ url_for('admin.files', submission_id=submission['id']) }}" method="post" enctype="multipart/form-data" class="inline">
+                                        {{ csrf() }}
+                                        <input type="file" name="{{ input }}"/>
+                                        <input type="submit" class="Btn" value="{{ 'Replace' if files[kind] else 'Upload' }}"/>
+                                    </form>
+                                    {% if files[kind] %}
+                                    <form action="{{ url_for('admin.files', submission_id=submission['id']) }}" method="post" class="inline">
+                                        {{ csrf() }}
+                                        <input type="hidden" name="remove_{{ kind }}" value="1"/>
+                                        <input type="submit" class="Btn" value="Remove"/>
+                                    </form>
+                                    {% endif %}
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                            {% for row in files['screenshots'] %}
+                            <tr>
+                                <th>Screenshot {{ loop.index }}</th>
+                                <td>
+                                    <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" height="80" alt="Screenshot {{ loop.index }}"/><br/>
+                                    {{ m.staged_file(submission, row) }}
+                                    <span class="hint">SHA-256 {{ row['sha256'][:12] }}</span>
+                                    {% if editable %}
+                                    {% for direction, shown in (('up', not loop.first), ('down', not loop.last)) if shown %}
+                                    <form action="{{ url_for('admin.move_screenshot', submission_id=submission['id'], file_id=row['id']) }}" method="post" class="inline">
+                                        {{ csrf() }}
+                                        <input type="hidden" name="direction" value="{{ direction }}"/>
+                                        <input type="submit" class="Btn" value="{{ 'Up' if direction == 'up' else 'Down' }}"/>
+                                    </form>
+                                    {% endfor %}
+                                    <form action="{{ url_for('admin.files', submission_id=submission['id']) }}" method="post" enctype="multipart/form-data" class="inline">
+                                        {{ csrf() }}
+                                        <input type="file" name="screenshot_{{ row['id'] }}" accept="image/jpeg"/>
+                                        <input type="submit" class="Btn" value="Replace"/>
+                                    </form>
+                                    <form action="{{ url_for('admin.files', submission_id=submission['id']) }}" method="post" class="inline">
+                                        {{ csrf() }}
+                                        <input type="hidden" name="remove_screenshot" value="{{ row['id'] }}"/>
+                                        <input type="submit" class="Btn" value="Remove"/>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                            {% if editable %}
+                            <tr>
+                                <th>Add screenshots</th>
+                                <td>
+                                    <form action="{{ url_for('admin.files', submission_id=submission['id']) }}" method="post" enctype="multipart/form-data" class="inline">
+                                        {{ csrf() }}
+                                        <input type="file" name="screenshots" multiple="multiple" accept="image/jpeg"/>
+                                        <input type="submit" class="Btn" value="Add"/>
+                                    </form>
+                                    <span class="hint">JPEG, up to {{ max_screenshots }} in all.</span>
+                                </td>
+                            </tr>
+                            {% endif %}
+                        </table>
+
+                        <h3 id="decision">4. Decision</h3>
+                        {% if submission['status'] == 'pending' %}
+                        <form action="{{ url_for('admin.approve', submission_id=submission['id']) }}" method="post" class="Form">
+                            <fieldset>
+                                {{ csrf() }}
+                                <label class="forCheckbox"><input type="checkbox" name="hide" value="1"/> Approve hidden, to check the item page first</label>
+                                <input type="submit" class="Btn" value="Approve"/>
+                            </fieldset>
+                        </form>
+                        <form action="{{ url_for('admin.reject', submission_id=submission['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                <label for="reason">Reason (the submitter sees it): <span class="mark">*</span></label>
+                                {{ m.error('reason') }}
+                                <textarea id="reason" name="reason" rows="3" cols="30"></textarea>
+                                <br/><input type="submit" class="Btn" value="Reject"/>
+                            </fieldset>
+                        </form>
+                        {% elif submission['status'] == 'rejected' %}
+                        <form action="{{ url_for('admin.reopen', submission_id=submission['id']) }}" method="post" class="inline">
+                            {{ csrf() }}
+                            <input type="submit" class="Btn" value="Reopen"/>
+                        </form>
+                        {% elif submission['status'] == 'approved' and content and not content['visible'] %}
+                        <form action="{{ url_for('admin.show', submission_id=submission['id']) }}" method="post" class="inline">
+                            {{ csrf() }}
+                            <input type="submit" class="Btn" value="Show in the store"/>
+                        </form>
+                        {% elif submission['status'] == 'draft' %}
+                        <p>The submitter hasn't sent this draft for review yet.</p>
+                        {% else %}
+                        <p>Nothing to decide.</p>
+                        {% endif %}
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.submissions') }}">Submissions</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}Admin • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>Admin</h1>
+                        <table class="details">
+                            <tr><th><a href="{{ url_for('admin.submissions') }}">Submissions waiting for review</a></th><td>{{ counts['pending'] }}</td></tr>
+                            <tr><th><a href="{{ url_for('admin.submissions', status='draft') }}">Drafts not sent yet</a></th><td>{{ counts['draft'] }}</td></tr>
+                        </table>
+                        <p><a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

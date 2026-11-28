@@ -8,6 +8,7 @@ from flask import Blueprint, Response, abort, g, request, session, flash, redire
 from werkzeug.utils import secure_filename
 
 from .. import db, helpers
+from ..access import is_admin
 from ..config import CONTENT_DIR, config
 
 store = Blueprint('store', __name__)
@@ -162,7 +163,8 @@ def rate(content_id):
 @store.route("/item/<int:content_id>")
 def item(content_id):
 
-    item = db.get_item(content_id=content_id)
+    # Admins also see hidden items, e.g. one just approved with "approve and hide".
+    item = db.get_item(content_id=content_id, include_hidden=is_admin())
 
     if not item:
         abort(404)

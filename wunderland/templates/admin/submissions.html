@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}Submissions • Admin • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>Submissions: {{ status }}</h1>
+                        <p class="filters">
+                            {% for name in filters %}
+                            {% if name == status %}<b>{{ name|capitalize }}</b>{% else %}<a href="{{ url_for('admin.submissions', status=name) }}">{{ name|capitalize }}</a>{% endif %}{{ ' |' if not loop.last }}
+                            {% endfor %}
+                        </p>
+                    </div>
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for submission in submissions %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail">
+                                {% if submission['icon_file_id'] and submission['status'] != 'approved' %}
+                                <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=submission['icon_file_id']) }}" width="46" height="46" alt=""/>
+                                {% endif %}
+                            </td>
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('admin.review', submission_id=submission['id']) }}">{{ submission['title'] or 'Untitled draft' }}</a>
+                                </h2>
+                                {% if submission['category'] %}{{ submission['content_type']['name'] }} / {{ submission['category']['name'] }} · {% endif %}
+                                by {{ submission['submitter_name'] or 'a deleted user' }} · {{ submission['created_at'].strftime('%Y-%m-%d %H:%M') }}
+                                {% if status == 'all' %} · {{ submission_status(submission['status']) }}{% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">Nothing here</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('admin.submissions', status=status, page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('admin.submissions', status=status, page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}
