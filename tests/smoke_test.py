@@ -18,6 +18,7 @@ than the repo root's config.yaml.
 
 Exit status is 0 when every check passes and 1 otherwise.
 """
+import hashlib
 import io
 import json
 import os
@@ -307,7 +308,7 @@ def run_submission_checks(run, ids):
             client = _run_submission_checks(run, ids, staging, content)
             if client:
                 admin, published_id = _run_admin_checks(run, ids, staging, content, client)
-                _run_editing_checks(run, ids, admin, client, published_id)
+                _run_editing_checks(run, ids, admin, client, published_id, content)
 
 
 def _run_submission_checks(run, ids, staging, content):
@@ -693,7 +694,7 @@ def content_log_rows(content_id):
         return [tuple(row.values()) for row in cursor.fetchall()]
 
 
-def _run_editing_checks(run, ids, admin, user, content_id):
+def _run_editing_checks(run, ids, admin, user, content_id, content):
     """/admin/content: the list, the edit page, metadata and visibility (docs/management-phase2.md)."""
     edit = f'/admin/content/{content_id}'
     with app.test_client() as anonymous:
@@ -701,7 +702,7 @@ def _run_editing_checks(run, ids, admin, user, content_id):
         run.check(anonymous, 'GET', edit, 302, location='/login?next=')
     run.check(user, 'GET', '/admin/content', 404)
     run.check(user, 'GET', edit, 404)
-    for action in ('metadata', 'visibility'):
+    for action in ('metadata', 'visibility', 'files'):
         run.check(user, 'POST', f'{edit}/{action}', 404, data={'csrf_token': csrf_token(user), 'visible': '0'})
 
     # The list: hidden items too, search, the visibility filter and the missing-files filter.
@@ -776,6 +777,133 @@ def _run_editing_checks(run, ids, admin, user, content_id):
         run.check(anonymous, 'GET', f'/item/{content_id}', 200, contains='Smoke Edited')
     run.verify('hide and show are logged', lambda: [row[0] for row in content_log_rows(content_id)][-2:]
                == ['hide', 'show'] or content_log_rows(content_id))
+    _run_file_checks(run, ids, admin, content_id, content, link_only)
+
+
+def no_temp_files(content):
+    return [name for directory in ('files', 'icons', 'screenshots')
+            for name in os.listdir(os.path.join(content, directory)) if name.endswith('.tmp')]
+
+
+def _run_file_checks(run, ids, admin, content_id, content, link_only):
+    """The Files section: replace, rename, re-point, share, remove (docs/management-phase2.md, 3.2-3.5)."""
+    edit = f'/admin/content/{content_id}'
+
+    def post(target, status, slot, contains=None, **fields):
+        data = {'csrf_token': csrf_token(admin), 'slot': slot, **fields}
+        return run.check(admin, 'POST', f'/admin/content/{target}/files', status, data=data, contains=contains)
+
+    def path(directory, name):
+        return os.path.join(content, directory, name)
+
+    def item(target):
+        return db.get_item(target, include_hidden=True)
+
+    # Replace the main file under its own name: new bytes, nothing left behind, logged with the hash.
+    post(content_id, 302, 'file', file_name='Smoke-Renamed.sisx', file_upload=upload('any.sisx', b'new sisx bytes'))
+    run.verify('replacing a file keeps its name and leaves no temp file', lambda: (
+        read(path('files', 'Smoke-Renamed.sisx')) == b'new sisx bytes' and not no_temp_files(content)
+        and content_log_rows(content_id)[-1][1]['sha256'] == hashlib.sha256(b'new sisx bytes').hexdigest())
+        or (no_temp_files(content), content_log_rows(content_id)[-1]))
+    # Another extension: replaced and renamed to <stem>.<new extension>.
+    post(content_id, 302, 'file', file_name='Smoke-Renamed.sisx', file_upload=upload('any.SIS', b'new sis bytes'))
+    run.verify('an upload with another extension renames the file', lambda: (
+        read(path('files', 'Smoke-Renamed.sis')) == b'new sis bytes'
+        and not os.path.exists(path('files', 'Smoke-Renamed.sisx')) and item(content_id)['file'] == 'Smoke-Renamed.sis')
+        or sorted(os.listdir(os.path.join(content, 'files'))))
+    # Rename: the bytes move, the old name is gone, the download link follows.
+    post(content_id, 302, 'file', file_name='Smoke-Final.sis')
+    run.verify('renaming moves the file', lambda: (
+        read(path('files', 'Smoke-Final.sis')) == b'new sis bytes'
+        and not os.path.exists(path('files', 'Smoke-Renamed.sis'))
+        and content_log_rows(content_id)[-1] == ('rename', {
+            'slot': 'file', 'old_name': 'Smoke-Renamed.sis', 'new_name': 'Smoke-Final.sis'}))
+        or (sorted(os.listdir(os.path.join(content, 'files'))), content_log_rows(content_id)[-1]))
+    run.check(admin, 'GET', f'/item/{content_id}', 200, contains='/static/content/files/Smoke-Final.sis')
+    run.check(admin, 'GET', '/static/content/files/Smoke-Final.sis', 200, contains='new sis bytes')
+    post(content_id, 400, 'file', file_name='bad name.sis', contains='up to 128 letters')
+    post(content_id, 400, 'file', file_name='Smoke-Final.exe', contains='must end in one of')
+    post(content_id, 302, 'file', file_name='Smoke-Final.sis')
+    run.check(admin, 'GET', edit, 200, contains=['files/Smoke-Final.sis · on disk', 'Rename', 'File renamed'])
+
+    # Icons are checked like uploads; a refused one leaves the old icon alone.
+    icon_before = read(path('icons', 'SmokeRenamed.png'))
+    post(content_id, 400, 'icon', icon_name='SmokeRenamed.png', icon_upload=upload('icon.png', b'not a png'),
+         contains='must be a PNG')
+    run.verify('a refused icon leaves the old one', lambda: read(path('icons', 'SmokeRenamed.png')) == icon_before
+               or 'icon changed')
+
+    # Re-point a broken file name at a file that's there (an orphan): only the row changes.
+    fixture = ids['content_id']
+    with open(path('files', 'Orphan.sis'), 'xb') as orphan:
+        orphan.write(b'orphan bytes')
+    post(fixture, 400, 'file', file_name='Nowhere.sis', contains='is missing: pick a file that exists')
+    post(fixture, 302, 'file', file_name='Orphan.sis')
+    run.verify('re-pointing fixes a broken download and moves nothing', lambda: (
+        item(fixture)['file'] == 'Orphan.sis' and read(path('files', 'Orphan.sis')) == b'orphan bytes'
+        and content_log_rows(fixture)[-1][0] == 'repoint') or item(fixture)['file'])
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', '/static/content/files/Orphan.sis', 200, contains='orphan bytes')
+
+    # A shared icon: the two seeded items use smoke-test.png. Renaming it renames it for both;
+    # pointing a third item at it needs "Share it".
+    with open(path('icons', f'{PREFIX}.png'), 'xb') as icon:
+        icon.write(png())
+    run.check(admin, 'GET', f'/admin/content/{fixture}', 200, contains=['Also used by:', HIDDEN_TITLE])
+    post(fixture, 302, 'icon', icon_name='SmokeShared.png')
+    run.verify('renaming a shared icon renames it for every item', lambda: (
+        item(fixture)['icon'] == item(ids['hidden_id'])['icon'] == 'SmokeShared.png'
+        and read(path('icons', 'SmokeShared.png')) == png() and not os.path.exists(path('icons', f'{PREFIX}.png'))
+        and content_log_rows(ids['hidden_id'])[-1][0] == 'rename')
+        or (item(fixture)['icon'], item(ids['hidden_id'])['icon']))
+    post(content_id, 400, 'icon', icon_name='SmokeShared.png', contains=['is used by', 'Share it with'])
+    post(content_id, 302, 'icon', icon_name='SmokeShared.png', icon_share='1')
+    run.verify('a ticked "Share it" points the item at the shared icon', lambda: (
+        item(content_id)['icon'] == 'SmokeShared.png' and os.path.exists(path('icons', 'SmokeRenamed.png')))
+        or item(content_id)['icon'])
+    # Removing a shared icon keeps the file for the others.
+    post(content_id, 302, 'icon', action='remove')
+    run.verify('removing a shared icon keeps the file', lambda: (
+        item(content_id)['icon'] == 'Store.png' and os.path.exists(path('icons', 'SmokeShared.png')))
+        or item(content_id)['icon'])
+
+    # The default icon is never renamed or replaced; an item on it gets a new icon under a default name.
+    post(link_only, 400, 'icon', icon_name='Store.png', contains='default icon')
+    post(link_only, 400, 'icon', icon_name='Store.png', icon_upload=upload('icon.png', png()), contains='default icon')
+    post(link_only, 302, 'icon', icon_name='', icon_upload=upload('icon.png', png(40, 40)))
+    run.verify('an icon added to an item on the default gets a name from the title', lambda: (
+        item(link_only)['icon'] == 'SmokeLinkOnly.png' and read(path('icons', 'SmokeLinkOnly.png')) == png(40, 40))
+        or item(link_only)['icon'])
+    post(link_only, 302, 'icon', action='remove')
+    run.verify('removing an unshared icon deletes it', lambda: (
+        item(link_only)['icon'] == 'Store.png' and not os.path.exists(path('icons', 'SmokeLinkOnly.png'))
+        and content_log_rows(link_only)[-1] == ('remove', {
+            'slot': 'icon', 'old_name': 'SmokeLinkOnly.png', 'new_name': None}))
+        or (item(link_only)['icon'], content_log_rows(link_only)[-1]))
+
+    # An extra file: added under a default name, then removed. The main file needs a latest URL to go.
+    post(content_id, 302, 'addon', addon_name='', addon_upload=upload('extra.zip', b'extra bytes'))
+    added = item(content_id)['addon_file']
+    run.verify('an extra file is added under a default name', lambda: (
+        added == 'SmokeRenamed_addon.zip' and read(path('files', added)) == b'extra bytes') or added)
+    post(content_id, 302, 'addon', action='remove')
+    run.verify('removing the extra file clears it and deletes the file', lambda: (
+        item(content_id)['addon_file'] is None and not os.path.exists(path('files', added)))
+        or item(content_id)['addon_file'])
+    post(content_id, 400, 'file', action='remove', contains='latest release URL')
+    run.check(admin, 'POST', f'{edit}/files', 400, data={'csrf_token': csrf_token(admin), 'slot': 'bogus'})
+
+    # A failure after the disk work but before the commit puts the files back as they were.
+    with mock.patch.object(db, 'log', side_effect=RuntimeError('smoke failure')), \
+            mock.patch.dict(app.config, {'PROPAGATE_EXCEPTIONS': False}), mock.patch.object(app.logger, 'error'):
+        post(content_id, 500, 'file', file_name='Smoke-Failed.sis')
+        post(content_id, 500, 'file', file_name='Smoke-Final.sis', file_upload=upload('any.sis', b'failed bytes'))
+    run.verify('a failed rename or replace is undone on disk', lambda: (
+        read(path('files', 'Smoke-Final.sis')) == b'new sis bytes'
+        and not os.path.exists(path('files', 'Smoke-Failed.sis')) and item(content_id)['file'] == 'Smoke-Final.sis'
+        and not no_temp_files(content)) or (sorted(os.listdir(os.path.join(content, 'files'))), item(content_id)['file']))
+    run.verify('no temp files are left in the content directory', lambda: not no_temp_files(content)
+               or no_temp_files(content))
 
 
 def log_rows(submission_id):

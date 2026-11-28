@@ -333,6 +333,65 @@ def update_content(content_id, values, platforms=None, cursor=None):
                                (content_id, platform_id))
 
 
+# Name columns, by the slots that share them: a file name can be a main file and an extra file.
+NAME_COLUMNS = {'files': ('file', 'addon_file'), 'icons': ('icon',)}
+_NAME_SELECT = ("SELECT id, title, visible, file, addon_file, icon, latest_url, screenshot_prefix, screenshot_count "
+                "FROM content")
+
+
+def _name_condition(directory, names):
+    columns = NAME_COLUMNS[directory]
+    return " OR ".join(f"{column} = ANY(%s)" for column in columns), [list(names)] * len(columns)
+
+
+def rows_using(directory, name, exclude_id=None, cursor=None):
+    """id and title of the items whose name columns for directory ('files' or 'icons') hold name."""
+    condition, params = _name_condition(directory, [name])
+    query = f"SELECT id, title FROM content WHERE ({condition})"
+    if exclude_id is not None:
+        query += " AND id <> %s"
+        params.append(exclude_id)
+    with _cursor(cursor) as cursor:
+        cursor.execute(query + " ORDER BY id", params)
+        return cursor.fetchall()
+
+
+def lock_rows_using(cursor, content_id, directory, names):
+    """Lock the item and every item using one of names in directory's columns, in id order (so two
+    admins can't deadlock); returns their name columns keyed by id, or None when the item is gone.
+    """
+    condition, params = _name_condition(directory, [name for name in names if name])
+    cursor.execute(f"{_NAME_SELECT} WHERE id = %s OR {condition} ORDER BY id FOR UPDATE", [content_id, *params])
+    rows = {row['id']: row for row in cursor.fetchall()}
+    return rows if content_id in rows else None
+
+
+CONTENT_NAME_COLUMNS = ('file', 'addon_file', 'icon', 'screenshot_prefix', 'screenshot_count')
+
+
+def set_content_names(cursor, content_id, values):
+    """Set name columns of one item (CONTENT_NAME_COLUMNS)."""
+    unknown = set(values) - set(CONTENT_NAME_COLUMNS)
+    if unknown:
+        raise ValueError(f"not name columns: {sorted(unknown)}")
+    assignments = ", ".join(f"{column} = %s" for column in values)
+    cursor.execute(f"UPDATE content SET {assignments} WHERE id = %s", [*values.values(), content_id])
+
+
+def rename_in_rows(cursor, directory, old, new):
+    """Replace name old by new in every row's columns for directory; returns the changed rows' ids."""
+    changed = set()
+    for column in NAME_COLUMNS[directory]:
+        cursor.execute(f"UPDATE content SET {column} = %s WHERE {column} = %s RETURNING id", (new, old))
+        changed.update(row['id'] for row in cursor.fetchall())
+    return sorted(changed)
+
+
+def touch_content(cursor, content_ids):
+    """Move updated_at on, for items whose files changed under the same name."""
+    cursor.execute("UPDATE content SET updated_at = NOW() WHERE id = ANY(%s)", (list(content_ids),))
+
+
 def get_content_names():
     """id, title and the file name columns of every item, hidden ones too: for the missing-files check."""
     with pool.connection() as connection:

@@ -4,10 +4,15 @@ No Flask views here, like uploads.py: the admin blueprint calls it now, and the 
 API's PATCH /content/{id} will later. Every change runs in one transaction that locks
 the item's row and writes its admin_log row.
 """
+import errno
+import logging
 import os
+import secrets
 
 from . import db, uploads
 from .config import CONTENT_DIR
+
+logger = logging.getLogger(__name__)
 
 # The metadata the edit page changes: the submission form's, without the icon tick
 # (the icon is a file slot here) and the submitter's note.
@@ -92,6 +97,15 @@ def content_path(directory, name):
     return os.path.join(CONTENT_DIR, directory, name)
 
 
+def _remove(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.exception("Could not remove %s", path)
+
+
 def missing_files(row):
     """What a content row names that isn't on disk, as labels ("file", "icon", "screenshot 2"...)."""
     missing = []
@@ -109,3 +123,315 @@ def missing_files(row):
 def ids_with_missing_files():
     """IDs of the items, hidden ones too, that name a file missing on disk. One stat per name."""
     return [row['id'] for row in db.get_content_names() if missing_files(row)]
+
+
+# File slots: replace, rename, re-point, remove (docs/management-phase2.md, 3.2-3.5)
+
+DEFAULT_ICON = 'Store.png'
+SLOTS = {
+    'file': {'label': "Main file", 'column': 'file', 'directory': 'files', 'naming': 'file_name'},
+    'addon': {'label': "Extra file", 'column': 'addon_file', 'directory': 'files', 'naming': 'addon_file_name'},
+    'icon': {'label': "Icon", 'column': 'icon', 'directory': 'icons', 'naming': None},
+}
+
+
+class FileError(Exception):
+    """A refused file action; nothing was changed. fields maps form fields to messages."""
+
+    def __init__(self, message, field, **extra):
+        super().__init__(message)
+        self.fields = {field: message, **extra}
+
+
+def current_name(slot, row):
+    """The slot's file name, or None when it has none (an icon on the default counts as none)."""
+    name = row[SLOTS[slot]['column']]
+    return None if slot == 'icon' and name == DEFAULT_ICON else name
+
+
+def name_error(slot, name):
+    if slot == 'icon':
+        if not uploads.FILE_NAME_PATTERN.fullmatch(name) or not name.endswith('.png'):
+            return "Icon: up to 128 letters, digits, ., _ and -, starting with a letter or digit and ending in .png."
+        return None
+    return uploads.name_error(SLOTS[slot]['naming'], name)
+
+
+def users_of(rows, directory, name, exclude_id):
+    """The locked rows other than exclude_id that use name."""
+    return [row for row in rows.values() if row['id'] != exclude_id
+            and name in (row[column] for column in db.NAME_COLUMNS[directory])]
+
+
+def name_is_free(directory, name, cursor=None):
+    return not os.path.lexists(content_path(directory, name)) and not db.rows_using(directory, name, cursor=cursor)
+
+
+def default_name(slot, row, ext, cursor=None):
+    """A free name for a slot that has none: from the screenshot prefix, else the title."""
+    base = (row['screenshot_prefix'] or '').rstrip('-_') or uploads.suggest_prefix(row['title'])
+    pattern = {'file': "{}.{}", 'addon': "{}_addon.{}", 'icon': "{}.png"}[slot]
+    name = pattern.format(base, ext)
+    for number in range(2, 100):
+        if name_is_free(SLOTS[slot]['directory'], name, cursor):
+            break
+        name = pattern.format(f"{base[:62]}{number}", ext)
+    return name
+
+
+def _write_new(path, storage):
+    """Stream an upload into a new file at path; (size, sha256)."""
+    try:
+        with open(path, 'xb') as destination:
+            storage.stream.seek(0)
+            return uploads._copy_hashing(storage.stream, destination)
+    except FileExistsError:
+        raise
+    except BaseException:
+        _remove(path)
+        raise
+
+
+def _remove_if_unused(directory, name):
+    """After a commit: delete a file that no item names any more (asked again, in case another admin
+    pointed an item at it since)."""
+    if not db.rows_using(directory, name):
+        _remove(content_path(directory, name))
+
+
+def _temp_path(directory, name):
+    # A leading dot: no content name can look like this (FILE_NAME_PATTERN), and flask clean sweeps *.tmp.
+    return content_path(directory, f".{name}.{secrets.token_hex(8)}.tmp")
+
+
+def _link(source, destination, field):
+    """os.link that refuses to overwrite and never falls back to copying."""
+    try:
+        os.link(source, destination)
+    except FileExistsError:
+        raise FileError(f"{os.path.basename(destination)} was created in the meantime; try again.", field) from None
+    except OSError as error:
+        if error.errno in (errno.EXDEV, errno.EPERM):
+            raise FileError(f"Can't hard-link {os.path.basename(source)} ({error.strerror}); the content directory "
+                            "must be one filesystem that allows links.", field) from None
+        raise
+
+
+def _transaction(content_id, directory, names, work):
+    """Run work(cursor, rows, undo, after) in a transaction that locks the item and every item using
+    one of names. undo holds callables that reverse disk changes if anything fails before the commit;
+    after holds the ones that run once it's committed (deleting old files). Returns work's result,
+    {field: message} for a FileError (everything undone), or None when the item is gone.
+    """
+    undo, after = [], []
+    # Every item without an icon uses the default; it's never renamed or replaced, so needs no lock.
+    names = [name for name in names if name and name != DEFAULT_ICON]
+    try:
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            rows = db.lock_rows_using(cursor, content_id, directory, names)
+            if rows is None:
+                return None
+            result = work(cursor, rows, undo, after)
+    except BaseException as error:
+        for action in reversed(undo):
+            try:
+                action()
+            except OSError:
+                logger.exception("Could not undo a file change for item %s", content_id)
+        if isinstance(error, FileError):
+            return error.fields
+        raise
+    for action in after:
+        action()
+    return result
+
+
+def _file_info(slot, old_name, new_name, size=None, sha256=None):
+    info = {'slot': slot, 'old_name': old_name, 'new_name': new_name}
+    if sha256:
+        info.update(size=size, sha256=sha256)
+    return info
+
+
+def save_file(content_id, slot, form, files, admin_id):
+    """The Files form of one slot: a name field ('<slot>_name'), an upload ('<slot>_upload') and the
+    share tick ('<slot>_share').
+
+    - An upload under the current name replaces the bytes, for every item using it; a main or extra
+      file with another extension is also renamed to <stem>.<new extension>, for all of them.
+    - An upload under another name (or into an empty slot) is written there for this item only.
+    - A new name without an upload re-points this item when that file exists, and renames the
+      current file (for every item using it) when it doesn't.
+
+    Returns (errors, message, warnings): errors maps form fields to messages and means nothing changed.
+    Returns None when the item is gone.
+    """
+    spec = SLOTS[slot]
+    column, directory = spec['column'], spec['directory']
+    field = f'{slot}_name'
+    typed = (form.get(field) or '').strip()
+    storage = files.get(f'{slot}_upload')
+    if storage is not None and not storage.filename:
+        storage = None
+    share = bool(form.get(f'{slot}_share'))
+
+    warnings = []
+    if storage:
+        error, warnings = uploads.check_file(slot, storage)
+        if error:
+            return {field: error}, None, []
+    if typed and typed != DEFAULT_ICON:
+        error = name_error(slot, typed)
+        if error:
+            return {field: error}, None, []
+    if not storage and not typed:
+        return {field: "Give a file name, or upload a file."}, None, []
+    if slot == 'icon' and typed == DEFAULT_ICON:
+        return {field: f"{DEFAULT_ICON} is the default icon; use Remove to go back to it."}, None, []
+
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        return None
+    seen = item[column]
+
+    def work(cursor, rows, undo, after):
+        row = rows[content_id]
+        if row[column] != seen:
+            raise FileError("The item changed meanwhile; check it and try again.", field)
+        old = current_name(slot, row)
+        if storage:
+            return _upload(cursor, rows, row, old, undo, after)
+        return _rename_or_repoint(cursor, rows, row, old, undo, after)
+
+    def _upload(cursor, rows, row, old, undo, after):
+        ext = uploads.extension(uploads.original_name(storage))
+        new = typed or old or default_name(slot, row, ext, cursor)
+        rename_all = False
+        if slot != 'icon' and new == old and uploads.extension(new) != ext:
+            new = f"{os.path.splitext(new)[0]}.{ext}"
+            rename_all = True
+        if slot != 'icon' and uploads.extension(new) != ext:
+            warnings.append(f"{new} has a different extension than the uploaded {uploads.original_name(storage)}.")
+        path = content_path(directory, new)
+
+        if new == old:
+            # Same name, new bytes: write beside it, keep a link to the old bytes, swap.
+            temp = _temp_path(directory, new)
+            size, sha256 = _write_new(temp, storage)
+            undo.append(lambda: _remove(temp))
+            backup = None
+            if os.path.lexists(path):
+                backup = _temp_path(directory, new)
+                _link(path, backup, field)
+                undo.append(lambda: _remove(backup))
+            os.replace(temp, path)
+            undo.append((lambda: os.replace(backup, path)) if backup else (lambda: _remove(path)))
+            if backup:
+                after.append(lambda: _remove(backup))
+            ids = [content_id] + [user['id'] for user in users_of(rows, directory, new, content_id)]
+            db.touch_content(cursor, ids)
+            for target in ids:
+                db.log(cursor, admin_id, 'replace', content_id=target,
+                       changes=_file_info(slot, new, new, size, sha256))
+            shared = f" for {len(ids)} items" if len(ids) > 1 else ""
+            return {}, f"{spec['label']} replaced{shared}.", warnings
+
+        if not name_is_free(directory, new, cursor):
+            if os.path.isfile(path):
+                raise FileError(f"{directory}/{new} already exists. To point this item at it, leave the upload "
+                                "empty; to upload, pick another name.", field)
+            raise FileError(f"{directory}/{new} is taken by another item.", field)
+        try:
+            size, sha256 = _write_new(path, storage)
+        except FileExistsError:
+            raise FileError(f"{directory}/{new} was created in the meantime; try again.", field) from None
+        undo.append(lambda: _remove(path))
+        if rename_all:
+            ids = db.rename_in_rows(cursor, directory, old, new)
+        else:
+            db.set_content_names(cursor, content_id, {column: new})
+            ids = [content_id]
+        logged_old = old if rename_all else row[column]
+        for target in ids:
+            db.log(cursor, admin_id, 'replace', content_id=target,
+                   changes=_file_info(slot, logged_old, new, size, sha256))
+        if old and (rename_all or not users_of(rows, directory, old, content_id)):
+            after.append(lambda: _remove_if_unused(directory, old))
+        if old is None:
+            message = f"{spec['label']} added as {directory}/{new}."
+        elif rename_all:
+            message = f"{spec['label']} replaced and renamed to {new}" + (
+                f" for {len(ids)} items." if len(ids) > 1 else ".")
+        else:
+            message = f"{spec['label']} uploaded as {directory}/{new} for this item."
+        return {}, message, warnings
+
+    def _rename_or_repoint(cursor, rows, row, old, undo, after):
+        new = typed
+        if new == row[column]:
+            return {}, "Nothing changed.", []
+        path = content_path(directory, new)
+        new_users = users_of(rows, directory, new, content_id)
+        if os.path.isfile(path):
+            if new_users and not share:
+                titles = ', '.join(user['title'] for user in new_users)
+                raise FileError(f"{directory}/{new} is used by {titles}. Tick \"Share it\" to use it here too.",
+                                field, **{f'{slot}_share': titles})
+            db.set_content_names(cursor, content_id, {column: new})
+            db.log(cursor, admin_id, 'repoint', content_id=content_id, changes=_file_info(slot, row[column], new))
+            return {}, f"{spec['label']} now points at {directory}/{new}.", []
+        if new_users:
+            raise FileError(f"{directory}/{new} is used by {new_users[0]['title']} but missing on disk.", field)
+        if os.path.lexists(path):
+            raise FileError(f"{directory}/{new} exists but isn't a regular file.", field)
+        if old is None:
+            raise FileError(f"There's no {directory}/{new}: upload a file under that name.", field)
+        old_path = content_path(directory, old)
+        if not os.path.isfile(old_path):
+            raise FileError(f"The current file, {directory}/{old}, is missing: pick a file that exists, "
+                            "or upload one.", field)
+        _link(old_path, path, field)
+        undo.append(lambda: _remove(path))
+        ids = db.rename_in_rows(cursor, directory, old, new)
+        for target in ids:
+            db.log(cursor, admin_id, 'rename', content_id=target, changes=_file_info(slot, old, new))
+        after.append(lambda: _remove_if_unused(directory, old))
+        return {}, f"Renamed to {directory}/{new}" + (f" for {len(ids)} items." if len(ids) > 1 else "."), []
+
+    result = _transaction(content_id, directory, [seen, typed], work)
+    return result if result is None or isinstance(result, tuple) else (result, None, [])
+
+
+def remove_file(content_id, slot, admin_id):
+    """Clear a slot (an icon goes back to the default) and delete the file if no other item uses it.
+
+    The main file can go only when the item has a latest release URL. Returns (errors, message),
+    or None when the item is gone.
+    """
+    spec = SLOTS[slot]
+    column, directory = spec['column'], spec['directory']
+    field = f'{slot}_name'
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        return None
+    seen = item[column]
+
+    def work(cursor, rows, undo, after):
+        row = rows[content_id]
+        if row[column] != seen:
+            raise FileError("The item changed meanwhile; check it and try again.", field)
+        old = current_name(slot, row)
+        if old is None:
+            raise FileError(f"There's no {spec['label'].lower()} to remove.", field)
+        if slot == 'file' and not row['latest_url']:
+            raise FileError("The main file can only be removed when the item has a latest release URL.", field)
+        db.set_content_names(cursor, content_id, {column: DEFAULT_ICON if slot == 'icon' else None})
+        db.log(cursor, admin_id, 'remove', content_id=content_id, changes=_file_info(slot, old, None))
+        others = users_of(rows, directory, old, content_id)
+        if not others:
+            after.append(lambda: _remove_if_unused(directory, old))
+            return {}, f"{spec['label']} removed and {directory}/{old} deleted."
+        return {}, f"{spec['label']} removed; {directory}/{old} stays, since other items use it."
+
+    result = _transaction(content_id, directory, [seen], work)
+    return result if result is None or isinstance(result, tuple) else (result, None)

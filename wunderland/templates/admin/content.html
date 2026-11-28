@@ -6,10 +6,6 @@
 
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>{% endmacro %}
 
-{% macro on_disk(label) -%}
-{% if label in missing %}<span class="taken">missing</span>{% else %}on disk{% endif %}
-{%- endmacro %}
-
 {% block content %}
             <div id="views">
                 <div class="view">
@@ -45,11 +41,51 @@
                         </form>
 
                         <h3 id="files">2. Files</h3>
+                        <p class="hint">Type another name to rename the file, or to point this item at a file that's already there.
+                            Upload to replace it; with a new name, the upload is for this item only. Old direct links to a renamed file stop working.</p>
                         <table class="details">
-                            <tr><th>Main file</th><td>{% if files['file'] %}files/{{ files['file'] }} · {{ on_disk('file') }}{% if 'file' not in missing %} · {{ files['file_size'] | naturalsize }}{% endif %}{% else %}None{% endif %}</td></tr>
-                            <tr><th>Latest release</th><td>{{ item['latest_url'] or 'None' }}</td></tr>
-                            <tr><th>Extra file</th><td>{% if files['addon_file'] %}files/{{ files['addon_file'] }} · {{ on_disk('extra file') }}{% else %}None{% endif %}</td></tr>
-                            <tr><th>Icon</th><td>icons/{{ files['icon'] }} · {{ on_disk('icon') }}{% if not item['content_type']['show_icons'] %} · {{ item['content_type']['name'] }} don't show icons{% endif %}</td></tr>
+                            <tr><th>Latest release</th><td>{{ item['latest_url'] or 'None' }} <span class="hint">Edited with the metadata; downloads use it instead of the main file.</span></td></tr>
+                            {% for slot in slots %}
+                            <tr id="slot-{{ slot['slot'] }}">
+                                <th>{{ slot['label'] }}</th>
+                                <td>
+                                    {% if slot['slot'] == 'icon' and slot['on_disk'] %}<img src="{{ url_for('content', filename='icons/' ~ slot['name']) }}" width="46" height="46" alt="Icon"/><br/>{% endif %}
+                                    {% if slot['name'] %}
+                                    {{ slot['directory'] }}/{{ slot['name'] }} · {% if slot['on_disk'] %}on disk, {{ slot['size'] | naturalsize }}{% else %}<span class="taken">missing</span>{% endif %}
+                                    {% elif slot['slot'] == 'icon' %}None: the default icon ({{ default_icon }}){% if not item['content_type']['show_icons'] %}; {{ item['content_type']['name'] }} don't show icons{% endif %}
+                                    {% else %}None{% endif %}
+                                    {% if slot['users'] %}<br/><b>Also used by:</b> {% for user in slot['users'] %}<a href="{{ url_for('admin.edit', content_id=user['id']) }}">{{ user['title'] }}</a>{{ ', ' if not loop.last }}{% endfor %}
+                                    <span class="hint">Replacing or renaming it changes it for those items too.</span>{% endif %}
+                                    <form action="{{ url_for('admin.edit_files', content_id=item['id']) }}" method="post" enctype="multipart/form-data" class="Form submitForm">
+                                        <fieldset>
+                                            {{ csrf() }}
+                                            <input type="hidden" name="slot" value="{{ slot['slot'] }}"/>
+                                            {% set field = slot['slot'] ~ '_name' %}
+                                            {% if errors.get(field) %}<span class="fieldError">{{ errors[field] }}</span><br/>{% endif %}
+                                            <label for="{{ field }}">Name:</label>
+                                            <input type="text" id="{{ field }}" name="{{ field }}" value="{{ slot['typed'] }}" placeholder="{{ slot['placeholder'] }}" maxlength="128"/>
+                                            <input type="file" name="{{ slot['slot'] }}_upload"{% if slot['accept'] %} accept="{{ slot['accept'] }}"{% endif %}/>
+                                            {% if errors.get(slot['slot'] ~ '_share') %}
+                                            <label class="forCheckbox"><input type="checkbox" name="{{ slot['slot'] }}_share" value="1"/> Share it with {{ errors[slot['slot'] ~ '_share'] }}</label>
+                                            {% endif %}
+                                            <input type="submit" class="Btn" value="{{ 'Save' if slot['name'] else 'Add' }}"/>
+                                            {% if not slot['name'] %}<span class="hint">{% if slot['slot'] == 'icon' %}Empty name: {{ slot['placeholder'] }}.{% else %}Empty name: one from the title, with the upload's extension.{% endif %}</span>{% endif %}
+                                        </fieldset>
+                                    </form>
+                                    {% if slot['removable'] %}
+                                    <form action="{{ url_for('admin.edit_files', content_id=item['id']) }}" method="post" class="inline">
+                                        {{ csrf() }}
+                                        <input type="hidden" name="slot" value="{{ slot['slot'] }}"/>
+                                        <input type="hidden" name="action" value="remove"/>
+                                        <input type="submit" class="Btn" value="Remove"/>
+                                        <span class="hint">{% if slot['slot'] == 'icon' %}Back to the default icon. {% endif %}{% if slot['users'] %}The file stays: other items use it.{% else %}The file is deleted.{% endif %}</span>
+                                    </form>
+                                    {% elif slot['slot'] == 'file' and slot['name'] %}
+                                    <span class="hint">It can only be removed once the item has a latest release URL.</span>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% endfor %}
                         </table>
 
                         <h3 id="screenshots">3. Screenshots</h3>
@@ -57,7 +93,7 @@
                             <tr><th>Prefix</th><td>{{ item['screenshot_prefix'] or 'None' }}</td></tr>
                             <tr><th>Screenshots</th><td>{{ item['screenshot_count'] }}{% if missing_screenshots %} · <span class="taken">missing: {{ missing_screenshots | join(', ') }}</span>{% endif %}</td></tr>
                         </table>
-                        <p class="hint">Changing files and screenshots here comes next; until then they're changed on the server.</p>
+                        <p class="hint">Changing screenshots here comes next; until then they're changed on the server.</p>
 
                         {% include "admin/_history.html" %}
                     </div>

@@ -1,4 +1,6 @@
-"""The admin area: review submissions, fix them, approve or reject them."""
+"""The admin area: review submissions, fix them, approve or reject them; edit published content."""
+import os
+
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
 from .. import db, editing, helpers, notify, uploads
@@ -419,22 +421,42 @@ def get_content_or_404(content_id):
 
 def render_edit(item, errors=None, status=200):
     """The edit page of a published item. errors maps fields to messages from the metadata form."""
-    if errors is not None:
+    if errors is not None and request.endpoint == 'admin.edit_metadata':
         values = {name: request.form.get(name, '') for name in editing.EDIT_FIELDS}
         values['platforms'] = request.form.getlist('platforms')
     else:
         values = editing.form_values(item)
     missing = editing.missing_files(item)
-    files = {
-        'file': item['file'], 'addon_file': item['addon_file'], 'icon': item['icon'],
-        'file_size': helpers.get_file_size(item),
-    }
+    slots = []
+    for slot, spec in editing.SLOTS.items():
+        name = editing.current_name(slot, item)
+        path = editing.content_path(spec['directory'], name) if name else None
+        on_disk = bool(path) and os.path.isfile(path)
+        if request.endpoint == 'admin.edit_files' and request.form.get('slot') == slot:
+            typed = request.form.get(f'{slot}_name', '')
+        else:
+            typed = name or ''
+        slots.append({
+            'slot': slot,
+            'label': spec['label'],
+            'directory': spec['directory'],
+            'name': name,
+            'typed': typed,
+            'on_disk': on_disk,
+            'size': os.path.getsize(path) if on_disk else None,
+            'users': db.rows_using(spec['directory'], name, exclude_id=item['id']) if name else [],
+            # An empty slot's upload gets a default name; for files it depends on the upload's extension.
+            'placeholder': editing.default_name(slot, item, 'png') if slot == 'icon' and not name else '',
+            'removable': bool(name) and (slot != 'file' or bool(item['latest_url'])),
+            'accept': '.png,image/png' if slot == 'icon' else '',
+        })
     return render_template(
         "admin/content.html",
         item=item,
         values=values,
         errors=errors or {},
-        files=files,
+        slots=slots,
+        default_icon=editing.DEFAULT_ICON,
         missing=missing,
         missing_screenshots=[label.split()[1] for label in missing if label.startswith('screenshot ')],
         version_warning=uploads.version_warning(item['version']),
@@ -487,3 +509,29 @@ def visibility(content_id):
     else:
         flash("It already was " + ("visible." if visible else "hidden."), "info")
     return back_to_content(content_id, 'metadata')
+
+
+@admin.route("/content/<int:content_id>/files", methods=['POST'])
+@admin_required
+@helpers.accepts_uploads
+def edit_files(content_id):
+    """One file slot (main file, extra file, icon): save a new name and/or upload, or remove it."""
+    slot = request.form.get('slot')
+    if slot not in editing.SLOTS:
+        abort(400)
+    if request.form.get('action') == 'remove':
+        result = editing.remove_file(content_id, slot, g.user['id'])
+        if result is None:
+            abort(404)
+        (errors, message), warnings = result, []
+    else:
+        result = editing.save_file(content_id, slot, request.form, request.files, g.user['id'])
+        if result is None:
+            abort(404)
+        errors, message, warnings = result
+    if errors:
+        flash("Nothing was changed; see below.", "danger")
+        return render_edit(get_content_or_404(content_id), errors, 400)
+    flash_messages([], warnings)
+    flash(message, "info" if message == "Nothing changed." else "success")
+    return back_to_content(content_id, 'files')

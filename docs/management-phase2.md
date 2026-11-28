@@ -1,6 +1,6 @@
 # Web management, phase 2: edit published content
 
-Status: in progress; steps 1–2 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
+Status: in progress; steps 1–3 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
 
 Goal: fix published items from `/admin/` instead of pgAdmin and copying files by hand: metadata, visibility,
 replacing and renaming files, screenshots. Every change is logged. Same rules as phase 1: legacy look, no
@@ -109,6 +109,12 @@ the JSON API's `PATCH /content/{id}` will call later.
 - **Remove** (extra file, icon, main file when `latest_url` is set): the row is cleared (`icon` back to `Store.png`)
   and the file deleted **only if no other row uses it**.
 - `flask clean` also deletes `*.tmp` files under `content_dir` older than a day (left by a crash).
+- Built (step 3): one form per slot, a name field plus an upload, so `.../names` became part of `.../files`.
+  An upload under a new name for an item whose old file no other item uses deletes the old file after the commit
+  (it would only be an orphan). A same-name replace moves `updated_at` on for every item using the file, since
+  phones check for updates by it. The backup is a second `.<name>.<random>.tmp`, so the sweep covers both.
+  Before deleting an old file after the commit, `editing` asks again whether any item uses it, which leaves only a
+  sub-millisecond window for a second admin re-pointing an item at that name.
 
 ### 3.6 Metadata and visibility
 
@@ -153,8 +159,8 @@ submission_id → submissions ON DELETE SET NULL, action text, changes jsonb, cr
 - An **Edit** link for admins on `item.html` (published items, not the preview).
 
 Routes (all `admin_required`, POSTs redirect back to the section anchor):
-`GET /admin/content`, `GET /admin/content/<id>`, `POST .../metadata`, `.../visibility`, `.../files` (replace/remove,
-`accepts_uploads`), `.../names`, `.../screenshots` (add, `accepts_uploads`), and `.../screenshots/<n>/move|replace|remove`.
+`GET /admin/content`, `GET /admin/content/<id>`, `POST .../metadata`, `.../visibility`, `.../files` (name and/or
+upload, or remove, one slot per POST; `accepts_uploads`), `.../screenshots` (add, `accepts_uploads`), and `.../screenshots/<n>/move|replace|remove`.
 
 ## 5. Schema
 
