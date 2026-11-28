@@ -46,7 +46,7 @@ def item(content_id):
         db.increment_counter(content_id)
 
     item['size'] = helpers.get_file_size(item)
-    item['file_url'] = helpers.get_file_url(item)
+    helpers.add_page_urls(item)
 
     platform_id = session.get('platform_id')
     recommended, _ = db.get_content(
@@ -70,7 +70,7 @@ def item(content_id):
 @store.route("/content/<int:content_id>/images")
 def images(content_id):
 
-    item = db.get_item(content_id)
+    item = db.get_item(content_id, include_hidden=is_admin())
 
     if not item:
         abort(404)
@@ -78,7 +78,7 @@ def images(content_id):
     if not item['screenshots']:
         return redirect(url_for('.item', content_id=content_id))
 
-    return render_template("images.html", item=item)
+    return render_template("images.html", item=helpers.add_page_urls(item))
 
 
 @store.route("/content/<content_type_id>/browse")

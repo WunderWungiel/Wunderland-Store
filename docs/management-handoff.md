@@ -3,10 +3,10 @@
 Where phase 1 of [management-plan.md](management-plan.md) stands, for picking it up in a new session.
 Read the plan first; this file only records progress, what differs from the plan, and what's left.
 
-Branch: `management-phase1` (not pushed). Smoke test: 282/282 passing at the last commit (283 with
+Branch: `management-phase1` (not pushed). Smoke test: 305/305 passing at the last commit (306 with
 `allow_indexing: true`, which adds the prefixed robots check).
 
-## Done (plan section 8, steps 1–8)
+## Done (plan section 8, steps 1–9)
 
 | Step | Commit | What |
 |---|---|---|
@@ -18,6 +18,7 @@ Branch: `management-phase1` (not pushed). Smoke test: 282/282 passing at the las
 | 6 | `0e4b806` | "Publish now" for admins on the upload form; old `/content/upload/direct` form removed; robots disallows `/admin/` and `/submissions` |
 | 7 | `99a14a5`, `547a607` | `clean` sweeping; `./submissions` mounted on app and clean; `.gitignore`; README and CLAUDE.md |
 | 8 | in `0e4b806`, `99a14a5` | Smoke tests for "Publish now" (admin, ignored for users, refused approval) and for `clean` |
+| 9 | see `git log` | Review emails (`wunderland/notify.py`) and the admin preview (`admin.preview`, `admin.preview_images`) |
 
 ## Where things are
 
@@ -54,21 +55,22 @@ Branch: `management-phase1` (not pushed). Smoke test: 282/282 passing at the las
 - **Publish now** only exists on the new-upload form. If that upload comes back with errors it's a draft, and the
   re-rendered edit form has no Publish now box: the admin sends it for review and approves it under `/admin/`.
   A refused approval leaves it pending and redirects to `admin.review`.
+- **Review emails** (`notify.submission_reviewed`) go out after approve, reject and show. Nothing is sent for a
+  hidden approval (the item isn't visible yet; showing it sends the email, once), for an admin's own upload, or when
+  the submitter is gone. A send failure is logged and the decision stands.
+- **Preview** renders `item.html` / `images.html` with `preview=<submission id>` and an item dict built from the
+  submission (`admin.preview_item`), whose URLs point at `submit.file`. Both templates now take `icon_url`,
+  `file_url`, `addon_url`, `screenshot_urls`, `page_url`, `images_url` and `rate_url` from the item;
+  `helpers.add_page_urls()` sets them for published items. An approved submission's preview redirects to its item.
+  `store.images` now also shows hidden items to admins, like `store.item`.
 - **`clean` sweeps orphans only for directory names matching `[1-9][0-9]*`**, so a name like `007` can't make
   `submission_dir()` point at another submission. It lists the directories before reading the IDs, so a submission
   created in between isn't swept.
 
 ## Left to do
 
-### Step 9 (optional)
+Phase 1 is complete in code. Before merging:
 
-Notifications (plan 5.4; `notify_submitters` is already a config key, `submitter_email` is in the submission
-rows) and the preview (plan section 6).
-
-### Also
-
-- `notify_submitters` is accepted by `config.py` and listed in `config.yaml.example`, but nothing reads it until
-  step 9. The README leaves it out.
 - The manual browser pass (desktop, and the Symbian browser for the user pages) hasn't been done. Pages were only
   checked through the smoke test.
 - Smoke test against a throwaway DB on the host Postgres (`psql -U postgres -h localhost`, no password):

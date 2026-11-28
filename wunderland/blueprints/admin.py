@@ -1,7 +1,7 @@
 """The admin area: review submissions, fix them, approve or reject them."""
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
-from .. import db, helpers, uploads
+from .. import db, helpers, notify, uploads
 from ..access import admin_required
 from ..config import ALLOWED_FILE_EXTENSIONS, setting
 from .submit import flash_messages, platform_names
@@ -188,6 +188,7 @@ def approve(submission_id):
     except uploads.PublishError as error:
         flash(str(error), "danger")
         return render_review(get_submission_or_404(submission_id), error.problems, 400)
+    notify.submission_reviewed(submission_id)
     flash("Published." if visible else "Published, hidden: only admins can see it until you show it.", "success")
     return redirect(url_for('store.item', content_id=content['id']))
 
@@ -204,6 +205,7 @@ def reject(submission_id):
         flash("Give a reason; the submitter sees it.", "danger")
         return render_review(submission, {'reason': "A reason is required."}, 400)
     uploads.reject(submission, g.user['id'], reason[:5000])
+    notify.submission_reviewed(submission_id)
     flash("Rejected.", "success")
     return redirect(url_for('.submissions'))
 
@@ -220,6 +222,85 @@ def reopen(submission_id):
     return back(submission_id)
 
 
+def preview_item(submission):
+    """The submission as item.html would show it once published, with its staged files.
+
+    Returns None without a category, which the page needs.
+    """
+    if not submission['category']:
+        return None
+    submission_id = submission['id']
+    files = submission['files']
+
+    def staged_url(row):
+        return url_for('submit.file', submission_id=submission_id, file_id=row['id']) if row else None
+
+    if uploads.has_icon(submission):
+        icon_url = staged_url(files['icon'])
+    elif uploads.shows_icons(submission):
+        icon_url = url_for('content', filename='icons/Store.png')  # what approval falls back to
+    else:
+        icon_url = None
+    names = platform_names()
+    item = {name: submission[name] for name in (
+        'title', 'description', 'publisher', 'version', 'latest_url', 'addon_text', 'category', 'content_type')}
+    item.update(
+        id=f"preview-{submission_id}",
+        visible=True,
+        rating=0,
+        meta_description='',
+        platforms=[{'id': platform_id, 'name': names.get(platform_id, platform_id)}
+                   for platform_id in submission['platforms']],
+        file=uploads.names(submission)['file_name'],
+        size=files['file']['size'] if files['file'] else None,
+        file_url=staged_url(files['file']),
+        addon_url=staged_url(files['addon']),
+        icon_url=icon_url,
+        screenshots=[row['original_name'] for row in files['screenshots']],
+        screenshot_urls=[staged_url(row) for row in files['screenshots']],
+        page_url=url_for('.preview', submission_id=submission_id),
+        images_url=url_for('.preview_images', submission_id=submission_id),
+        rate_url=None,
+    )
+    return item
+
+
+def preview_or_back(submission_id):
+    """(item, None), or (None, a redirect) when the submission can't be previewed."""
+    submission = get_submission_or_404(submission_id)
+    if submission['status'] == 'approved':
+        # Its staged files are gone; the item itself is the preview now.
+        if submission['content_id']:
+            return None, redirect(url_for('store.item', content_id=submission['content_id']))
+        flash("This submission was published and its item deleted, so there's nothing to preview.", "danger")
+        return None, back(submission_id)
+    item = preview_item(submission)
+    if not item:
+        flash("Pick a category first: the preview needs it.", "danger")
+        return None, back(submission_id)
+    return item, None
+
+
+@admin.route("/submissions/<int:submission_id>/preview")
+@admin_required
+def preview(submission_id):
+    item, redirect_response = preview_or_back(submission_id)
+    if redirect_response:
+        return redirect_response
+    return render_template("item.html", item=item, recommended=None, preview=submission_id)
+
+
+@admin.route("/submissions/<int:submission_id>/preview/images")
+@admin_required
+def preview_images(submission_id):
+    item, redirect_response = preview_or_back(submission_id)
+    if redirect_response:
+        return redirect_response
+    if not item['screenshot_urls']:
+        return redirect(item['page_url'])
+    return render_template("images.html", item=item, preview=submission_id)
+
+
 @admin.route("/submissions/<int:submission_id>/show", methods=['POST'])
 @admin_required
 def show(submission_id):
@@ -227,6 +308,9 @@ def show(submission_id):
     submission = get_submission_or_404(submission_id)
     if submission['status'] != 'approved' or not submission['content_id']:
         abort(404)
+    was_hidden = db.get_item(submission['content_id']) is None
     db.set_content_visible(submission['content_id'], True)
+    if was_hidden:
+        notify.submission_reviewed(submission_id)
     flash("It's in the store now.", "success")
     return redirect(url_for('store.item', content_id=submission['content_id']))

@@ -176,6 +176,21 @@ def get_file_url(item, external=False):
     builder = external_url_for if external else url_for
     return builder('content', filename=os.path.join("files", item['file']))
 
+def add_page_urls(item):
+    """Set the URLs item.html and images.html link to, for a published item.
+
+    The admin preview sets the same keys to staged files instead (admin.preview_item).
+    """
+    item['icon_url'] = url_for('content', filename='icons/' + item['icon'])
+    item['file_url'] = get_file_url(item)
+    item['addon_url'] = url_for('content', filename='files/' + item['addon_file']) if item['addon_file'] else None
+    item['screenshot_urls'] = [url_for('content', filename='screenshots/' + name) for name in item['screenshots']]
+    item['page_url'] = url_for('store.item', content_id=item['id'])
+    item['images_url'] = url_for('store.images', content_id=item['id'])
+    item['rate_url'] = url_for('store.rate', content_id=item['id'])
+    return item
+
+
 def get_download_url(item, external=False):
     # Clients that take a single link get latest_url when set
     return item['latest_url'] or get_file_url(item, external)

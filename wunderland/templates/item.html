@@ -2,8 +2,9 @@
 
 {% set selected_content_type = item['content_type']['id'] %}
 {% set meta_description = item['meta_description']|truncate(160) %}
-{% set og_item = item %}
-{% set noindex = not item['visible'] %}
+{# preview (default false): an admin's preview of a submission, with staged files and no rating. #}
+{% set og_item = none if preview else item %}
+{% set noindex = preview or not item['visible'] %}
 
 {% block title %}{{ item['title'] }} • {{ item['content_type']['name'] }} • Wunderland Store{% endblock %}
 
@@ -18,15 +19,17 @@
 {% block content %}
             <div id="views">
                 <div class="view">
-                    {% if not item['visible'] %}
+                    {% if preview %}
+                    <div class="alert alert-warning">Preview of a submission: nothing is published yet. <a href="{{ url_for('admin.review', submission_id=preview) }}">Back to the review</a></div>
+                    {% elif not item['visible'] %}
                     <div class="alert alert-warning">Hidden: only admins can see this page.</div>
                     {% endif %}
                     <div class="contentItem" id="{{ item['id'] }}">
                         <table class="contentInfo">
                             <tr>
-                                {% if item['content_type']['show_icons'] %}
+                                {% if item['content_type']['show_icons'] and item['icon_url'] %}
                                 <td class="feature">
-                                    <img src="{{ url_for('content', filename='icons/' ~ item['icon']) }}" alt="{{ item['title'] }}" width="66" height="66"/>
+                                    <img src="{{ item['icon_url'] }}" alt="{{ item['title'] }}" width="66" height="66"/>
                                 </td>
                                 {% endif %}
                                 <td class="meta item">
@@ -69,7 +72,7 @@
                         </table>
 
                         <div class="reviewDiv">
-                            <a href="{{ url_for('store.rate', content_id=item['id']) }}" class="reviews">Rate</a>
+                            {% if item['rate_url'] %}<a href="{{ item['rate_url'] }}" class="reviews">Rate</a>{% else %}<span class="reviews">Rate</span>{% endif %}
                             {% for i in range(item['rating']) %}
                             <img src="{{ url_for('static', filename='img/star_p.png') }}" alt="{{ i+1 }} star"/>
                             {% endfor %}
@@ -79,7 +82,7 @@
                         </div>
 
                         {% if item['screenshots'] %}
-                        <p class="morePhotos"><a href="{{ url_for('store.images', content_id=item['id']) }}">Screenshots ({{ item['screenshots']|length }})</a></p>
+                        <p class="morePhotos"><a href="{{ item['images_url'] }}">Screenshots ({{ item['screenshots']|length }})</a></p>
                         {% else %}
                         <p></p>
                         {% endif %}
@@ -93,9 +96,9 @@
                         {% if item['addon_text'] %}
                         <div style="color: green;">
                             Extra file: {{ item['addon_text']|nl2br }}
-                            {% if item['addon_file'] %}
+                            {% if item['addon_url'] %}
                             <div class="buttons smallButtons">
-                                <a href="{{ url_for('content', filename='files/' ~ item['addon_file']) }}" class="lite" target="_blank">Download</a>
+                                <a href="{{ item['addon_url'] }}" class="lite" target="_blank">Download</a>
                             </div>
                             {% endif %}
                         </div>

@@ -559,8 +559,10 @@ def _run_admin_checks(run, ids, staging, content, user):
                          data={'csrf_token': csrf_token(admin), 'hide': '1'}, location='/item/')
     item_path = urlsplit(response.headers['Location']).path if response is not None else '/item/0'
     run.check(admin, 'GET', item_path, 200, contains=['Hidden: only admins', 'noindex'])
+    run.check(admin, 'GET', item_path.replace('/item/', '/content/') + '/images', 200, contains='SmokeHidden')
     with app.test_client() as anonymous:
         run.check(anonymous, 'GET', item_path, 404)
+        run.check(anonymous, 'GET', item_path.replace('/item/', '/content/') + '/images', 404)
         run.check(admin, 'POST', f'/admin/submissions/{hidden_id}/show', 302, data={'csrf_token': csrf_token(admin)})
         run.check(anonymous, 'GET', item_path, 200, contains='Smoke Hidden Approval', lacks='Hidden: only admins')
 
@@ -587,6 +589,64 @@ def _run_admin_checks(run, ids, staging, content, user):
     refused = db.get_submission(latest_submission_id())
     run.verify('a refused "Publish now" leaves the submission pending', lambda: (
         refused['title'] == 'Smoke Publish Refused' and refused['status'] == 'pending') or refused['status'])
+
+    # The preview renders the item page from the staged files, for admins only.
+    preview = f"/admin/submissions/{refused['id']}/preview"
+    run.check(user, 'GET', preview, 404)
+    run.check(admin, 'GET', f"/admin/submissions/{refused['id']}", 200, contains=preview)
+    run.check(admin, 'GET', preview, 200, contains=[
+        'Smoke Publish Refused', 'Preview of a submission', 'noindex', 'Smoke Uploader',
+        f"/submissions/{refused['id']}/files/{refused['files']['icon']['id']}",
+        f"/submissions/{refused['id']}/files/{refused['files']['file']['id']}",
+        f'{preview}/images', 'Screenshots (2)'], lacks=['/rate', 'og:url'])
+    run.check(admin, 'GET', f'{preview}/images', 200, contains=[
+        f"/submissions/{refused['id']}/files/{refused['files']['screenshots'][0]['id']}", f'href="{preview}"'])
+    run.check(admin, 'GET', f'/admin/submissions/{submission_id}/preview', 302, location=f'/item/{content_id}')
+    run.check(user, 'POST', '/content/upload', 400, data=submission_form(user, ids, title='Smoke No Category',
+                                                                          category_id=''))
+    no_category_id = latest_submission_id()
+    run.check(admin, 'GET', f'/admin/submissions/{no_category_id}/preview', 302,
+              location=f'/admin/submissions/{no_category_id}')
+
+    # Review emails go to the submitter when notify_submitters is on: approved (a hidden item
+    # once it's shown), rejected with the reason; none for an admin's own upload, none when off.
+    from wunderland import mail
+    with mock.patch.object(mail, 'send_email') as send:
+        quiet_id = new_submission('Smoke Notify Off', file=upload('quiet.sis', b'quiet'))
+        run.check(admin, 'POST', f'/admin/submissions/{quiet_id}/approve', 302, data={'csrf_token': csrf_token(admin)})
+        with mock.patch.dict(config, {'notify_submitters': True}):
+            approved_id = new_submission('Smoke Notify Approved', file=upload('notified.sis', b'notified'))
+            response = run.check(admin, 'POST', f'/admin/submissions/{approved_id}/approve', 302,
+                                 data={'csrf_token': csrf_token(admin)}, location='/item/')
+            approved_path = urlsplit(response.headers['Location']).path if response is not None else '/item/0'
+            rejected_id = new_submission('Smoke Notify Rejected', file=upload('notreject.sis', b'rejected'))
+            run.check(admin, 'POST', f'/admin/submissions/{rejected_id}/reject', 302, data={
+                'csrf_token': csrf_token(admin), 'reason': 'Smoke notify <reason>'})
+            hidden_notify_id = new_submission('Smoke Notify Hidden', file=upload('nothidden.sis', b'hidden'))
+            run.check(admin, 'POST', f'/admin/submissions/{hidden_notify_id}/approve', 302,
+                      data={'csrf_token': csrf_token(admin), 'hide': '1'})
+            sent_before_show = send.call_count
+            for _ in range(2):  # showing twice sends once
+                run.check(admin, 'POST', f'/admin/submissions/{hidden_notify_id}/show', 302,
+                          data={'csrf_token': csrf_token(admin)})
+            run.check(admin, 'POST', '/content/upload', 302, location='/item/', data=submission_form(
+                admin, ids, title='Smoke Notify Own', file=upload('own.sis', b'own'), publish_now='1'))
+            # A mail server failure is logged; the decision stands.
+            send.side_effect = OSError("smoke: no mail server")
+            failing_id = new_submission('Smoke Notify Failing', file=upload('failing.sis', b'failing'))
+            with mock.patch.object(app.logger, 'exception') as log_exception:
+                run.check(admin, 'POST', f'/admin/submissions/{failing_id}/approve', 302,
+                          data={'csrf_token': csrf_token(admin)}, location='/item/')
+    calls = [call.args for call in send.call_args_list]
+    run.verify('review emails go to the submitter, once per decision', lambda: (
+        len(calls) == 4 and sent_before_show == 2
+        and calls[0][0] == 'Smoke Notify Approved is in Wunderland Store' and calls[0][3] == USER_EMAIL
+        and approved_path in calls[0][1] and 'href="http' in calls[0][2]
+        and 'Smoke notify <reason>' in calls[1][1] and 'Smoke notify &lt;reason&gt;' in calls[1][2]
+        and f'/submissions/{rejected_id}' in calls[1][1]
+        and calls[2][0] == 'Smoke Notify Hidden is in Wunderland Store'
+        and db.get_submission(failing_id)['status'] == 'approved' and log_exception.called)
+        or [call[0] for call in calls])
 
     # flask clean: stale drafts, the files of old rejections and staging directories without a row go;
     # recent submissions and directory names that submission_dir() wouldn't make stay.

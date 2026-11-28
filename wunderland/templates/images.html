@@ -1,7 +1,9 @@
 {% extends "base.html" %}
 
-{% set og_item = item %}
+{# preview (default false): an admin's preview of a submission's staged screenshots. #}
+{% set og_item = none if preview else item %}
 {% set meta_description = 'Screenshots of ' ~ item['title'] %}
+{% set noindex = preview %}
 
 {% block title %}Screenshots of {{ item['title'] }} • Wunderland Store{% endblock %}
 
@@ -9,13 +11,13 @@
             <div id="views">
                 <div class="view">
                     <div class="contentItem">
-                        {% for screenshot in item['screenshots'] %}
-                        <a href="{{ url_for('content', filename='screenshots/' ~ screenshot) }}">
-                            <img src="{{ url_for('content', filename='screenshots/' ~ screenshot) }}" alt="{{ item['title'] }}"/>
+                        {% for screenshot_url in item['screenshot_urls'] %}
+                        <a href="{{ screenshot_url }}">
+                            <img src="{{ screenshot_url }}" alt="{{ item['title'] }}"/>
                         </a>
                         {% endfor %}
                         <div class="options">
-                            <a href="{{ url_for('store.item', content_id=item['id']) }}">&lt; Back to {{ item['title'] }}</a>
+                            <a href="{{ item['page_url'] }}">&lt; Back to {{ item['title'] }}</a>
                         </div>
                     </div>
                     <div class="beacon"></div>

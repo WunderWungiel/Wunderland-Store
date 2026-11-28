@@ -49,7 +49,9 @@ To use a config file somewhere else, point `WUNDERLAND_CONFIG` at it.
 
 Every logged-in user can upload an app, game or theme at `/content/upload`. An upload is kept as a submission in `submissions_dir` (default `submissions/` at the repo root) until an admin approves it under `/admin/`; only then are its files copied into `content/` and the item created. Admins upload through the same form and can tick **Publish now** to approve their own upload in the same request. `submissions_dir` must not be inside `content_dir`, which is served to everyone; staged files are only served to their submitter and to admins.
 
-The settings are in the uploads part of `config.yaml.example`, all optional: `max_upload_size` (default 1 GB per request), `max_screenshots`, `max_pending_submissions` (open drafts and pending submissions per user), `allowed_file_extensions`, `draft_retention_days` and `submission_retention_days`.
+The settings are in the uploads part of `config.yaml.example`, all optional: `max_upload_size` (default 1 GB per request), `max_screenshots`, `max_pending_submissions` (open drafts and pending submissions per user), `allowed_file_extensions`, `draft_retention_days`, `submission_retention_days` and `notify_submitters`, which emails submitters when their submission is approved or rejected (through the `email` settings).
+
+Admins can preview a submission's item page, built from its staged files, from the review page before approving it.
 
 A large upload passes through disk several times: nginx buffers the request body, the app writes it to a temp file, then stages it, and approval copies it into `content/`. The first two are freed when the request ends, but with Docker they live inside the `proxy` and `app` containers, so the disk holding Docker's storage needs room for a few uploads of `max_upload_size` at once. Without Docker, the same goes for your proxy's body buffer and the app's temp directory (`TMPDIR`).
 

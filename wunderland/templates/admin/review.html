@@ -17,6 +17,7 @@
                                 {% if content %}· <a href="{{ url_for('store.item', content_id=content['id']) }}">Item #{{ content['id'] }}</a>{% if not content['visible'] %} (hidden){% endif %}{% endif %}</td></tr>
                             <tr><th>Submitted by</th><td>{{ submission['submitter_name'] or 'a deleted user' }}, {{ submission['created_at'].strftime('%Y-%m-%d %H:%M') }}</td></tr>
                             {% if submission['reviewed_at'] %}<tr><th>Reviewed by</th><td>{{ submission['reviewer_name'] or 'a deleted user' }}, {{ submission['reviewed_at'].strftime('%Y-%m-%d %H:%M') }}</td></tr>{% endif %}
+                            {% if submission['status'] != 'approved' and submission['category'] %}<tr><th>Preview</th><td><a href="{{ url_for('admin.preview', submission_id=submission['id']) }}">How the item page will look</a></td></tr>{% endif %}
                             <tr><th>Submitter's notes</th><td>{{ (submission['submitter_note'] or 'None') | nl2br }}</td></tr>
                             {% if submission['reviewer_note'] %}<tr><th>Reason given</th><td>{{ submission['reviewer_note'] | nl2br }}</td></tr>{% endif %}
                         </table>
