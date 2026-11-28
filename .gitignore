@@ -234,5 +234,8 @@ __marimo__/
 !/content/*/.gitkeep
 !/content/icons/Store.png
 
+# Uploads waiting for review
+/submissions/
+
 # Local PostgreSQL configuration
 /postgres-config

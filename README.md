@@ -7,7 +7,8 @@ A revival project of the Nokia/Ovi Store. It's a web store for apps, games and t
 ```sh
 cp .env.example .env
 cp config.yaml.example config.yaml
-sudo chown -R 1000:1000 content
+mkdir -p submissions
+sudo chown -R 1000:1000 content submissions
 docker compose up -d --build
 ```
 
@@ -15,11 +16,11 @@ Before the first start:
 
 - In `.env`, set a real `POSTGRES_PASSWORD`. The other values have working defaults, and each one is explained in the file.
 - In `config.yaml`, set `secret_key` to a long random string and `base_url` to the store's public address. Fill in `email` if you want registration emails to go out. The database settings live only in `.env`.
-- The app runs as UID 1000, and `content/` (uploaded files, icons, screenshots and news) must be writable by that user. To use another UID, set `APP_UID` and `APP_GID` in `.env`.
+- The app runs as UID 1000, and `content/` (published files, icons, screenshots and news) and `submissions/` (uploads waiting for review) must be writable by that user. Create `submissions/` before the first start, or Docker creates it owned by root. To use another UID, set `APP_UID` and `APP_GID` in `.env`.
 
 The store then listens on `127.0.0.1:8080`, which you can change with `BIND_ADDRESS` and `PORT`. It's meant to sit behind your own reverse proxy (with HTTPS). On the first start, Postgres creates the database from `db/schema.sql`.
 
-`docker compose ps` should show `app` and `db` as healthy. A `clean` service deletes expired unconfirmed accounts and sessions once a day.
+`docker compose ps` should show `app` and `db` as healthy. A `clean` service deletes expired unconfirmed accounts and sessions, and old staged uploads (see [Uploads and review](#uploads-and-review)), once a day.
 
 To change something in `compose.yaml` only on your machine, put it in a `compose.override.yaml`. Compose reads that file automatically and git ignores it.
 
@@ -44,12 +45,22 @@ flask --app wunderland.app clean
 
 To use a config file somewhere else, point `WUNDERLAND_CONFIG` at it.
 
+## Uploads and review
+
+Every logged-in user can upload an app, game or theme at `/content/upload`. An upload is kept as a submission in `submissions_dir` (default `submissions/` at the repo root) until an admin approves it under `/admin/`; only then are its files copied into `content/` and the item created. Admins upload through the same form and can tick **Publish now** to approve their own upload in the same request. `submissions_dir` must not be inside `content_dir`, which is served to everyone; staged files are only served to their submitter and to admins.
+
+The settings are in the uploads part of `config.yaml.example`, all optional: `max_upload_size` (default 1 GB per request), `max_screenshots`, `max_pending_submissions` (open drafts and pending submissions per user), `allowed_file_extensions`, `draft_retention_days` and `submission_retention_days`.
+
+A large upload passes through disk several times: nginx buffers the request body, the app writes it to a temp file, then stages it, and approval copies it into `content/`. The first two are freed when the request ends, but with Docker they live inside the `proxy` and `app` containers, so the disk holding Docker's storage needs room for a few uploads of `max_upload_size` at once. Without Docker, the same goes for your proxy's body buffer and the app's temp directory (`TMPDIR`).
+
+`flask clean` (the daily `clean` service in Docker) deletes drafts unchanged for `draft_retention_days`, the staged files of submissions rejected or withdrawn more than `submission_retention_days` ago (the submission itself stays, with its reason), and staging directories whose submission no longer exists.
+
 ## Search engines
 
 `allow_indexing` in `config.yaml` decides what crawlers get:
 
 - `false`: `/robots.txt` is `static/robots.txt`, which disallows everything.
-- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data and the upload page, and points at `/sitemap.xml`, which lists the home page, every content type and category with content, every visible item (with its screenshots page) and every news post.
+- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data, the upload and submission pages and the admin area, and points at `/sitemap.xml`, which lists the home page, every content type and category with content, every visible item (with its screenshots page) and every news post.
 
 The disallowed paths carry the path prefix of `canonical_url`, like the `Sitemap:` line. Crawlers only read `/robots.txt` at the root of the host, so a deployment under a prefix must have the proxy serve it there.
 
@@ -82,3 +93,13 @@ Older checkouts kept the code and `config.yaml` in `app/`, uploads in `Ovi/` and
 7. `docker compose up -d --build`, then check `docker compose ps`.
 
 The database volume keeps its name, so the data stays where it was. Don't rename the checkout directory, because compose names the volume after it and would start on a new, empty one. Containers no longer have fixed names, so use `docker compose exec db psql ...` instead of `docker exec wunderland-db ...`.
+
+## Adding submissions to an existing database
+
+Postgres only loads `db/schema.sql` into an empty volume, so a database created before uploads and review existed needs `db/migrations/001_submissions.sql` applied once:
+
+```sh
+docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/migrations/001_submissions.sql
+```
+
+Without Docker, run the file with `psql -v ON_ERROR_STOP=1 -f db/migrations/001_submissions.sql` against the store's database. It runs in one transaction, so a failure changes nothing. Then create `submissions/` as described in [Running with Docker](#running-with-docker), and pull and restart as usual.

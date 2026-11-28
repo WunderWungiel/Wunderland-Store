@@ -14,6 +14,7 @@ services:
     volumes:
       - ./config.yaml:/srv/config.yaml:ro
       - ./content:/srv/content
+      - ./submissions:/srv/submissions
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8000/healthz"]
       interval: 30s
@@ -26,7 +27,7 @@ services:
     stop_grace_period: 15s
     restart: unless-stopped
 
-  # Deletes expired unconfirmed users and sessions once a day.
+  # Deletes expired unconfirmed users and sessions, and old staged submission files, once a day.
   clean:
     # The image is built by the app service.
     image: wunderland-store
@@ -43,6 +44,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
       - ./config.yaml:/srv/config.yaml:ro
+      - ./submissions:/srv/submissions
     depends_on:
       app:
         condition: service_started
