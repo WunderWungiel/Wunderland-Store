@@ -1,6 +1,7 @@
 import os
 import secrets
 import stat
+from contextlib import contextmanager
 from copy import deepcopy
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
@@ -19,6 +20,18 @@ pool = ConnectionPool(min_size=1, max_size=4, kwargs={
     "connect_timeout": 5,
     "row_factory": dict_row,
 })
+
+
+@contextmanager
+def _cursor(cursor=None):
+    """Yield cursor if given, else a cursor on a pooled connection that commits on leaving."""
+    if cursor is not None:
+        yield cursor
+        return
+    with pool.connection() as connection:
+        with connection.cursor() as new_cursor:
+            yield new_cursor
+
 
 VALID_SORT_FIELDS = {
     "updated_at": {"column": "content.updated_at", "label": "Updated"},
@@ -120,28 +133,34 @@ def prefix_in_use(prefix):
             return cursor.fetchone() is not None
 
 
-def upload(title, category_id, publisher, version, icon, screenshot_prefix, screenshot_count, file=None, latest_url=None, description=None, addon_text=None, addon_file=None, uid=None, platforms=None):
-    
+def upload(title, category_id, publisher, version, icon, screenshot_prefix, screenshot_count, file=None,
+           latest_url=None, description=None, addon_text=None, addon_file=None, uid=None, platforms=None,
+           visible=True, cursor=None):
+    """Insert a content row and its platforms; returns the row.
+
+    With cursor, it runs in that cursor's transaction, so publishing a submission can
+    insert the item and mark the submission approved in one commit.
+    """
     query = """
         INSERT INTO content (
-            title, file, latest_url, category_id, description, publisher, 
-            version, icon, screenshot_prefix, screenshot_count, 
-            addon_text, addon_file, uid
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) 
+            title, file, latest_url, category_id, description, publisher,
+            version, icon, screenshot_prefix, screenshot_count,
+            addon_text, addon_file, uid, visible
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING *
     """
-    params = (title, file, latest_url, category_id, description, publisher, version, icon, screenshot_prefix, screenshot_count, addon_text, addon_file, uid)
+    params = (title, file, latest_url, category_id, description, publisher, version, icon, screenshot_prefix,
+              screenshot_count, addon_text, addon_file, uid, visible)
 
-    with pool.connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query, params)
-            result = cursor.fetchone()
+    with _cursor(cursor) as cursor:
+        cursor.execute(query, params)
+        result = cursor.fetchone()
 
-            if platforms:
-                cursor.executemany(
-                    "INSERT INTO content_platforms (content_id, platform_id) VALUES (%s, %s)",
-                    [(result['id'], platform_id) for platform_id in platforms]
-                )
+        if platforms:
+            cursor.executemany(
+                "INSERT INTO content_platforms (content_id, platform_id) VALUES (%s, %s)",
+                [(result['id'], platform_id) for platform_id in platforms]
+            )
 
     return result
 
@@ -619,13 +638,18 @@ def register(email, password, username):
 
 
 def delete_user(user_id):
+    """Delete a user, with their drafts, and withdraw their pending submissions.
 
-    query = "DELETE FROM users WHERE id = %s"
-    params = [user_id]
-
+    Their other submissions stay, without a submitter, as the history of published
+    content. The staged files left behind are swept by `flask clean`: the drafts'
+    directories have no row any more, and withdrawn submissions expire.
+    """
     with pool.connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(query, params)
+            cursor.execute("DELETE FROM submissions WHERE user_id = %s AND status = 'draft'", (user_id,))
+            cursor.execute("UPDATE submissions SET status = 'withdrawn' WHERE user_id = %s AND status = 'pending'",
+                           (user_id,))
+            cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
 
 def change_password(user_id, password, current_token=None):
@@ -654,3 +678,328 @@ def check_credentials(email, password):
         return None
 
     return user
+
+
+# Submissions: uploads waiting for review. Their files are staged under SUBMISSIONS_DIR
+# (see uploads.py); these functions only keep the rows.
+
+SUBMISSION_STATUSES = ('draft', 'pending', 'approved', 'rejected', 'withdrawn')
+# Statuses that still hold staged files the user can change.
+OPEN_STATUSES = ('draft', 'pending')
+
+# Columns create_submission and update_submission may set.
+SUBMISSION_FIELDS = (
+    'title', 'category_id', 'description', 'publisher', 'version', 'uid', 'latest_url', 'addon_text', 'no_icon',
+    'prefix', 'file_name', 'addon_file_name', 'submitter_note', 'reviewer_note',
+)
+
+_SUBMISSION_SELECT = """
+    SELECT submissions.*,
+           submitter.username AS submitter_name,
+           submitter.email AS submitter_email,
+           reviewer.username AS reviewer_name,
+           category.name AS category_name,
+           category.type_id AS category_type_id,
+           COALESCE((
+               SELECT ARRAY_AGG(platform_id ORDER BY platform_id)
+               FROM submission_platforms WHERE submission_id = submissions.id
+           ), '{}') AS platforms,
+           (
+               SELECT id FROM submission_files
+               WHERE submission_id = submissions.id AND kind = 'icon'
+           ) AS icon_file_id,
+           COUNT(*) OVER() AS total
+    FROM submissions
+    LEFT JOIN users AS submitter ON submitter.id = submissions.user_id
+    LEFT JOIN users AS reviewer ON reviewer.id = submissions.reviewed_by
+    LEFT JOIN categories AS category ON category.id = submissions.category_id
+"""
+
+
+def _format_submission(row):
+    row.pop('total', None)
+    category_id = row['category_id']
+    row['category'] = {
+        'id': category_id,
+        'name': row.pop('category_name'),
+        'type_id': row.pop('category_type_id'),
+    } if category_id is not None else None
+    row['content_type'] = get_content_type_by_id(row['category']['type_id']) if row['category'] else None
+    return row
+
+
+def _check_fields(fields):
+    unknown = set(fields) - set(SUBMISSION_FIELDS)
+    if unknown:
+        raise ValueError(f"not submission fields: {', '.join(sorted(unknown))}")
+
+
+def _set_submission_platforms(cursor, submission_id, platforms):
+    cursor.execute("DELETE FROM submission_platforms WHERE submission_id = %s", (submission_id,))
+    if platforms:
+        cursor.executemany(
+            "INSERT INTO submission_platforms (submission_id, platform_id) VALUES (%s, %s)",
+            [(submission_id, platform_id) for platform_id in dict.fromkeys(platforms)]
+        )
+
+
+def create_submission(user_id, fields, platforms=None, status='draft', cursor=None):
+    """Insert a submission with the given SUBMISSION_FIELDS; returns its ID."""
+    _check_fields(fields)
+    columns = ['user_id', 'status', *fields]
+    placeholders = ', '.join(['%s'] * len(columns))
+    with _cursor(cursor) as cursor:
+        cursor.execute(
+            f"INSERT INTO submissions ({', '.join(columns)}) VALUES ({placeholders}) RETURNING id",
+            [user_id, status, *fields.values()]
+        )
+        submission_id = cursor.fetchone()['id']
+        _set_submission_platforms(cursor, submission_id, platforms)
+    return submission_id
+
+
+def get_submission(submission_id, cursor=None, for_update=False):
+    """A submission with its category, platforms (IDs) and files, or None.
+
+    files is {'file': row or None, 'addon': ..., 'icon': ..., 'screenshots': [rows by position]}.
+    for_update locks the row until cursor's transaction ends; it needs a cursor.
+    """
+    if submission_id is None:
+        return None
+    if for_update and cursor is None:
+        raise ValueError("for_update needs the cursor of the transaction that holds the lock")
+    query = _SUBMISSION_SELECT + " WHERE submissions.id = %s"
+    with _cursor(cursor) as cursor:
+        if for_update:
+            # FOR UPDATE can't lock rows of a query with a window function, so lock first.
+            cursor.execute("SELECT 1 FROM submissions WHERE id = %s FOR UPDATE", (submission_id,))
+        cursor.execute(query, (submission_id,))
+        row = cursor.fetchone()
+        if not row:
+            return None
+        cursor.execute(
+            "SELECT * FROM submission_files WHERE submission_id = %s ORDER BY kind, position", (submission_id,))
+        file_rows = cursor.fetchall()
+    row = _format_submission(row)
+    files = {'file': None, 'addon': None, 'icon': None, 'screenshots': []}
+    for file_row in file_rows:
+        if file_row['kind'] == 'screenshot':
+            files['screenshots'].append(file_row)
+        else:
+            files[file_row['kind']] = file_row
+    row['files'] = files
+    return row
+
+
+def get_submissions(statuses=None, user_id=None, offset=None, limit=None, oldest_first=False):
+    """Submissions without their files, newest first unless oldest_first, as (rows, total)."""
+    where_clauses = []
+    params = []
+    if statuses is not None:
+        where_clauses.append("submissions.status = ANY(%s)")
+        params.append(list(statuses))
+    if user_id is not None:
+        where_clauses.append("submissions.user_id = %s")
+        params.append(user_id)
+
+    query = _SUBMISSION_SELECT
+    if where_clauses:
+        query += " WHERE " + " AND ".join(where_clauses)
+    order = "ASC" if oldest_first else "DESC"
+    query += f" ORDER BY submissions.created_at {order}, submissions.id {order}"
+    if limit is not None:
+        query += " LIMIT %s"
+        params.append(limit)
+    if offset is not None:
+        query += " OFFSET %s"
+        params.append(offset)
+
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+    total = rows[0]['total'] if rows else 0
+    return [_format_submission(row) for row in rows], total
+
+
+def update_submission(submission_id, fields=None, platforms=None, status=None, reviewed_by=None, cursor=None):
+    """Set the given SUBMISSION_FIELDS, the platforms (a list, replacing the old ones) and the status.
+
+    reviewed_by also sets reviewed_at. Every update bumps updated_at through the trigger.
+    """
+    fields = dict(fields or {})
+    _check_fields(fields)
+    assignments = [f"{column} = %s" for column in fields]
+    params = list(fields.values())
+    if status is not None:
+        assignments.append("status = %s")
+        params.append(status)
+    if reviewed_by is not None:
+        assignments += ["reviewed_by = %s", "reviewed_at = NOW()"]
+        params.append(reviewed_by)
+    # A platforms-only change still counts as a change for the draft retention.
+    assignments.append("updated_at = NOW()")
+    with _cursor(cursor) as cursor:
+        cursor.execute(f"UPDATE submissions SET {', '.join(assignments)} WHERE id = %s", [*params, submission_id])
+        if platforms is not None:
+            _set_submission_platforms(cursor, submission_id, platforms)
+
+
+def set_content_id(submission_id, content_id, cursor=None):
+    with _cursor(cursor) as cursor:
+        cursor.execute("UPDATE submissions SET content_id = %s WHERE id = %s", (content_id, submission_id))
+
+
+def touch_submission(cursor, submission_id):
+    cursor.execute("UPDATE submissions SET updated_at = NOW() WHERE id = %s", (submission_id,))
+
+
+def set_submission_file(submission_id, kind, position, token, original_name, size, sha256, uploaded_by,
+                        cursor=None):
+    """Put a staged file in its slot (kind, position), replacing what was there.
+
+    Returns the token of the replaced file, whose staged copy the caller deletes, or None.
+    """
+    with _cursor(cursor) as cursor:
+        cursor.execute("""
+            SELECT token FROM submission_files
+            WHERE submission_id = %s AND kind = %s AND position = %s
+            FOR UPDATE
+        """, (submission_id, kind, position))
+        old = cursor.fetchone()
+        cursor.execute("""
+            INSERT INTO submission_files (submission_id, kind, position, token, original_name, size, sha256,
+                                          uploaded_by)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (submission_id, kind, position) DO UPDATE SET
+                token = EXCLUDED.token, original_name = EXCLUDED.original_name, size = EXCLUDED.size,
+                sha256 = EXCLUDED.sha256, uploaded_by = EXCLUDED.uploaded_by, created_at = NOW()
+        """, (submission_id, kind, position, token, original_name, size, sha256, uploaded_by))
+        touch_submission(cursor, submission_id)
+    return old['token'] if old else None
+
+
+def next_screenshot_position(submission_id, cursor=None):
+    with _cursor(cursor) as cursor:
+        cursor.execute("""
+            SELECT COALESCE(MAX(position), 0) + 1 AS position FROM submission_files
+            WHERE submission_id = %s AND kind = 'screenshot'
+        """, (submission_id,))
+        return cursor.fetchone()['position']
+
+
+def _renumber_screenshots(cursor, submission_id, file_ids):
+    # Through negative positions, so no two rows ever share a slot.
+    cursor.execute("""
+        UPDATE submission_files SET position = -position
+        WHERE submission_id = %s AND kind = 'screenshot'
+    """, (submission_id,))
+    cursor.executemany(
+        "UPDATE submission_files SET position = %s WHERE id = %s AND submission_id = %s",
+        [(position, file_id, submission_id) for position, file_id in enumerate(file_ids, 1)]
+    )
+
+
+def delete_submission_file(submission_id, file_id, cursor=None):
+    """Remove a file from its slot, closing the gap in the screenshot numbering.
+
+    Returns the removed row, whose staged copy the caller deletes, or None.
+    """
+    with _cursor(cursor) as cursor:
+        cursor.execute("DELETE FROM submission_files WHERE id = %s AND submission_id = %s RETURNING *",
+                       (file_id, submission_id))
+        row = cursor.fetchone()
+        if row and row['kind'] == 'screenshot':
+            cursor.execute("""
+                SELECT id FROM submission_files WHERE submission_id = %s AND kind = 'screenshot' ORDER BY position
+            """, (submission_id,))
+            _renumber_screenshots(cursor, submission_id, [r['id'] for r in cursor.fetchall()])
+        if row:
+            touch_submission(cursor, submission_id)
+    return row
+
+
+def move_screenshot(submission_id, file_id, offset, cursor=None):
+    """Move a screenshot offset places (-1 up, 1 down); returns False if it can't move."""
+    with _cursor(cursor) as cursor:
+        cursor.execute("""
+            SELECT id FROM submission_files WHERE submission_id = %s AND kind = 'screenshot'
+            ORDER BY position FOR UPDATE
+        """, (submission_id,))
+        file_ids = [row['id'] for row in cursor.fetchall()]
+        if file_id not in file_ids:
+            return False
+        index = file_ids.index(file_id)
+        target = index + offset
+        if not 0 <= target < len(file_ids):
+            return False
+        file_ids[index], file_ids[target] = file_ids[target], file_ids[index]
+        _renumber_screenshots(cursor, submission_id, file_ids)
+        touch_submission(cursor, submission_id)
+    return True
+
+
+def delete_submission_files(submission_id, cursor=None):
+    """Forget every staged file of a submission (after its directory is removed)."""
+    with _cursor(cursor) as cursor:
+        cursor.execute("DELETE FROM submission_files WHERE submission_id = %s", (submission_id,))
+
+
+def delete_submission(submission_id, cursor=None):
+    with _cursor(cursor) as cursor:
+        cursor.execute("DELETE FROM submissions WHERE id = %s", (submission_id,))
+
+
+def count_submissions(statuses, user_id=None):
+    query = "SELECT COUNT(*) AS count FROM submissions WHERE status = ANY(%s)"
+    params = [list(statuses)]
+    if user_id is not None:
+        query += " AND user_id = %s"
+        params.append(user_id)
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+            return cursor.fetchone()['count']
+
+
+def file_name_in_use(name, cursor=None):
+    """Whether a content row already uses name as its main or add-on file."""
+    with _cursor(cursor) as cursor:
+        cursor.execute("SELECT 1 FROM content WHERE file = %s OR addon_file = %s LIMIT 1", (name, name))
+        return cursor.fetchone() is not None
+
+
+def get_submission_ids():
+    """Every submission ID, for sweeping staged directories that have no row."""
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id FROM submissions")
+            return {row['id'] for row in cursor.fetchall()}
+
+
+def delete_stale_drafts(days):
+    """Delete drafts unchanged for days; returns their IDs, whose staged files the caller removes."""
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                DELETE FROM submissions
+                WHERE status = 'draft' AND updated_at < NOW() - make_interval(days => %s)
+                RETURNING id
+            """, (days,))
+            return [row['id'] for row in cursor.fetchall()]
+
+
+def get_expired_submissions(days):
+    """IDs of submissions rejected or withdrawn more than days ago that still list staged files.
+
+    Both are read-only, so updated_at is when the status last changed.
+    """
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT id FROM submissions
+                WHERE status IN ('rejected', 'withdrawn')
+                  AND updated_at < NOW() - make_interval(days => %s)
+                  AND EXISTS (SELECT 1 FROM submission_files WHERE submission_id = submissions.id)
+            """, (days,))
+            return [row['id'] for row in cursor.fetchall()]

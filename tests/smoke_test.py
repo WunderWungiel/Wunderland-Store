@@ -35,6 +35,7 @@ from wunderland.config import CONTENT_DIR, config
 # Every table the fixtures or the requests write to.
 TABLES = [
     'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
+    'submission_files', 'submission_platforms', 'submissions',
     'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'users',
 ]
 
