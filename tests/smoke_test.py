@@ -588,6 +588,34 @@ def _run_admin_checks(run, ids, staging, content, user):
     run.verify('a refused "Publish now" leaves the submission pending', lambda: (
         refused['title'] == 'Smoke Publish Refused' and refused['status'] == 'pending') or refused['status'])
 
+    # flask clean: stale drafts, the files of old rejections and staging directories without a row go;
+    # recent submissions and directory names that submission_dir() wouldn't make stay.
+    run.check(admin, 'POST', f'/admin/submissions/{ignored_id}/reject', 302, data={
+        'csrf_token': csrf_token(admin), 'reason': 'Smoke sweep'})
+    backdate_submissions([copy_id, ignored_id], 40)
+    for name in ('999999', '0999999', 'notes'):
+        os.mkdir(os.path.join(staging, name))
+        with open(os.path.join(staging, name, 'leftover'), 'wb') as leftover:
+            leftover.write(b'leftover')
+    result = app.test_cli_runner().invoke(args=['clean'])
+    rejected = db.get_submission(ignored_id)
+    run.verify('flask clean sweeps stale drafts, expired files and orphaned staging', lambda: (
+        result.exit_code == 0 and db.get_submission(copy_id) is None
+        and rejected['status'] == 'rejected' and rejected['files']['file'] is None
+        and not rejected['files']['screenshots'] and db.get_submission(refused['id'])['files']['file'] is not None
+        and {'0999999', 'notes', str(refused['id'])} <= set(os.listdir(staging))
+        and not {'999999', str(copy_id), str(ignored_id)} & set(os.listdir(staging))) or (
+        result.exit_code, result.output, sorted(os.listdir(staging))))
+
+
+def backdate_submissions(submission_ids, days):
+    """Move updated_at back, past the trigger that would otherwise reset it."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("ALTER TABLE submissions DISABLE TRIGGER update_submissions_updated_at")
+        cursor.execute("UPDATE submissions SET updated_at = NOW() - make_interval(days => %s) WHERE id = ANY(%s)",
+                       (days, list(submission_ids)))
+        cursor.execute("ALTER TABLE submissions ENABLE TRIGGER update_submissions_updated_at")
+
 
 def csrf_token(client):
     with client.session_transaction() as session:
