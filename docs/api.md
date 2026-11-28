@@ -220,8 +220,7 @@ The store doesn't remember the device's platform: send `?platform=` on every req
 - Without `platform` nothing is filtered.
 - **An item with no platforms runs everywhere.** Its `platforms` list is `[]`, and it matches every platform filter.
   Show it as "all platforms".
-- Matching is exact. Asking for `s60v5` doesn't also return items tagged only with its parent `s60`. (This may change
-  before the first client release.)
+- Matching is exact: an item matches only the platforms it's tagged with.
 
 ### Sorting
 
@@ -358,7 +357,6 @@ An item hosted elsewhere:
 |---|---|---|
 | `id` | string | `s60v3`, `symbian3`, ... |
 | `name` | string | |
-| `parent_id` | string or `null` | The parent platform's ID. Not used for filtering in v1 (see [Platform filter](#platform-filter)). |
 
 ### Category
 
@@ -453,10 +451,9 @@ All platforms, by name. Not paginated. `GET /platforms/{id}` returns one, or `40
 ```json
 {
   "data": [
-    {"id": "s60", "name": "S60", "parent_id": null},
-    {"id": "s60v3", "name": "S60 3rd Edition", "parent_id": "s60"},
-    {"id": "s60v5", "name": "S60 5th Edition", "parent_id": "s60"},
-    {"id": "symbian3", "name": "Symbian^3", "parent_id": null}
+    {"id": "s60v3", "name": "S60 3rd Edition"},
+    {"id": "s60v5", "name": "S60 5th Edition"},
+    {"id": "symbian3", "name": "Symbian^3"}
   ]
 }
 ```

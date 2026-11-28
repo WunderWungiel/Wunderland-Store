@@ -358,7 +358,8 @@ def run_checks(ids):
         run.check(client, 'GET', '/api/v1/content-types/Apps', 404, api=True, contains='"not_found"',
                   headers={'Cache-Control': 'no-store'})
         run.check(client, 'GET', '/api/v1/platforms', 200, api=True, contains=f'"{platform_id}"', headers=cached)
-        run.check(client, 'GET', f'/api/v1/platforms/{platform_id}', 200, api=True, contains='"parent_id"')
+        run.check(client, 'GET', f'/api/v1/platforms/{platform_id}', 200, api=True,
+                  contains=f'"id":"{platform_id}"', lacks='"parent_id"')
         run.check(client, 'GET', '/api/v1/platforms/nope', 404, api=True)
         run.check(client, 'GET', '/api/v1/categories', 200, api=True,
                   contains=['"Utilities"', '"content_count":1'], headers=cached)

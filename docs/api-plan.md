@@ -150,7 +150,7 @@ The web UI keeps the chosen platform in the cookie session. The API is stateless
 - No `platform` → no filtering, like the web UI with no platform selected.
 - Quirk to keep: content with **no** rows in `content_platforms` matches every platform
   (`OR NOT EXISTS (...)` in `get_content` and `get_categories`).
-- Quirk to decide: `platforms.parent_id` exists but no query uses it. See open question 1.
+- `platforms.parent_id` isn't used: matching is exact, and the API doesn't expose it (open question 1).
 
 ### 2.7 Sorting
 
@@ -263,7 +263,7 @@ No DB access, so it's also a cheap reachability check (`/healthz` stays the infr
 ### 4.3 `GET /platforms`, `GET /platforms/{platform_id}`
 
 ```json
-{"data": [{"id": "s60v3", "name": "S60 3rd Edition", "parent_id": "s60"}]}
+{"data": [{"id": "s60v3", "name": "S60 3rd Edition"}]}
 ```
 
 Not paginated. Ordered by name.
@@ -723,6 +723,7 @@ Constraints worked out now so v1 doesn't block it:
    with its ancestors (or descendants, depending on how the tree is modelled)? Recommendation: v1 matches exactly,
    like the web UI; if the hierarchy means "can run", add expansion server-side later (it's a non-breaking change
    to results, but it changes what clients see, so decide before the client ships).
+   **Decided:** the hierarchy is dropped. Matching stays exact, and the API no longer sends `parent_id`.
 2. **Raw UTF-8 vs `\u` escapes** in JSON: depends on the device-side parser. Test with the first client build.
 3. **HTTPS-only `latest_url` targets**: mirror, proxy, or leave to the user?
 4. **Rating sort**: keep sorting by the rounded average (web parity), or switch web and API to the exact average with

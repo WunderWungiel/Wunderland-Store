@@ -97,7 +97,7 @@ def content_type(row):
 
 
 def platform(row):
-    return {'id': row['id'], 'name': row['name'], 'parent_id': row['parent_id']}
+    return {'id': row['id'], 'name': row['name']}
 
 
 def category(row):
