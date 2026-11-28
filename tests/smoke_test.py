@@ -29,7 +29,7 @@ from unittest import mock
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
-from wunderland import db, helpers
+from wunderland import db, editing, helpers
 from wunderland.app import app
 from wunderland.config import CONTENT_DIR, config
 
@@ -298,14 +298,16 @@ def run_submission_checks(run, ids):
             mock.patch.object(uploads, 'SUBMISSIONS_DIR', staging), \
             mock.patch.object(uploads, 'CONTENT_DIR', content), \
             mock.patch.object(app_module, 'CONTENT_DIR', content), \
-            mock.patch.object(helpers, 'CONTENT_DIR', content):
+            mock.patch.object(helpers, 'CONTENT_DIR', content), \
+            mock.patch.object(editing, 'CONTENT_DIR', content):
         for directory in ('files', 'icons', 'screenshots'):
             os.mkdir(os.path.join(content, directory))
         # The limit is checked on its own below; the other checks need more open submissions.
         with mock.patch.dict(config, {'max_pending_submissions': 50}):
             client = _run_submission_checks(run, ids, staging, content)
             if client:
-                _run_admin_checks(run, ids, staging, content, client)
+                admin, published_id = _run_admin_checks(run, ids, staging, content, client)
+                _run_editing_checks(run, ids, admin, client, published_id)
 
 
 def _run_submission_checks(run, ids, staging, content):
@@ -681,6 +683,99 @@ def _run_admin_checks(run, ids, staging, content, user):
         and {'0999999', 'notes', str(refused['id'])} <= set(os.listdir(staging))
         and not {'999999', str(copy_id), str(ignored_id)} & set(os.listdir(staging))) or (
         result.exit_code, result.output, sorted(os.listdir(staging))))
+    return admin, content_id
+
+
+def content_log_rows(content_id):
+    """(action, changes) of an item's admin_log rows, oldest first."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT action, changes FROM admin_log WHERE content_id = %s ORDER BY id", (content_id,))
+        return [tuple(row.values()) for row in cursor.fetchall()]
+
+
+def _run_editing_checks(run, ids, admin, user, content_id):
+    """/admin/content: the list, the edit page, metadata and visibility (docs/management-phase2.md)."""
+    edit = f'/admin/content/{content_id}'
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', '/admin/content', 302, location='/login?next=')
+        run.check(anonymous, 'GET', edit, 302, location='/login?next=')
+    run.check(user, 'GET', '/admin/content', 404)
+    run.check(user, 'GET', edit, 404)
+    for action in ('metadata', 'visibility'):
+        run.check(user, 'POST', f'{edit}/{action}', 404, data={'csrf_token': csrf_token(user), 'visible': '0'})
+
+    # The list: hidden items too, search, the visibility filter and the missing-files filter.
+    # The seeded items name files that aren't in this temp content directory; the approved one's are.
+    run.check(admin, 'GET', '/admin/', 200, contains='/admin/content?missing=1')
+    run.check(admin, 'GET', '/admin/content', 200, contains=['Smoke Upload 2.0', HIDDEN_TITLE, '<b>hidden</b>'])
+    run.check(admin, 'GET', '/admin/content?q=upload+2.0', 200, contains='Smoke Upload 2.0', lacks=HIDDEN_TITLE)
+    run.check(admin, 'GET', '/admin/content?visibility=hidden', 200, contains=HIDDEN_TITLE, lacks='Smoke Upload 2.0')
+    run.check(admin, 'GET', '/admin/content?missing=1', 200,
+              contains=[TITLE, 'Missing: file, icon, screenshot 1'], lacks='Smoke Upload 2.0')
+    run.check(admin, 'GET', f"/admin/content?type=themes&category={ids['category_id']}", 200, contains='Nothing here')
+
+    run.check(admin, 'GET', edit, 200, contains=[
+        'Edit: Smoke Upload 2.0', 'files/Smoke-Renamed.sisx · on disk', 'Approved</b> by smokeadmin',
+        f"/admin/submissions/{ids['submission_id']}"])
+    run.check(admin, 'GET', f"/admin/content/{ids['content_id']}", 200, contains=[
+        'added before submissions existed', 'class="taken">missing', 'missing: 1'])
+    run.check(admin, 'GET', '/admin/content/999999', 404)
+    run.check(admin, 'GET', f'/item/{content_id}', 200, contains=f'/admin/content/{content_id}"')
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', f'/item/{content_id}', 200, lacks='/admin/content/')
+
+    platforms = sorted(set(config['platforms']['qtstore']) | set(config['platforms']['client']))
+    before = db.get_item(content_id, include_hidden=True)
+    old_platforms = sorted(platform['id'] for platform in before['platforms'])
+    new_platforms = platforms if old_platforms != platforms else platforms[:1]
+    form = {'csrf_token': csrf_token(admin), 'title': 'Smoke Edited', 'category_id': str(ids['category_id']),
+            'platforms': new_platforms, 'publisher': 'Smoke Uploader', 'version': '2.10(0)',
+            'description': 'Fixed by an admin', 'latest_url': '', 'uid': '0xe0000009', 'addon_text': ''}
+    run.check(admin, 'POST', f'{edit}/metadata', 302, data=form, location=f'{edit}#metadata')
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', f'/item/{content_id}', 200, contains=['Smoke Edited', '2.10(0)'])
+    run.verify('a metadata edit is logged with old and new values', lambda: (
+        content_log_rows(content_id)[-1] == ('edit', {
+            'title': ['Smoke Upload 2.0', 'Smoke Edited'], 'version': ['2.00(1)', '2.10(0)'],
+            'platforms': [old_platforms, new_platforms]})
+        or content_log_rows(content_id)[-1]))
+    run.check(admin, 'GET', edit, 200, contains=['Edited</b> by smokeadmin', 'Title: Smoke Upload 2.0 → Smoke Edited'])
+
+    # Saving the same values changes nothing: no log row, updated_at stays.
+    updated_at = db.get_item(content_id)['updated_at']
+    rows = len(content_log_rows(content_id))
+    run.check(admin, 'POST', f'{edit}/metadata', 302, data=form)
+    run.verify('an unchanged save writes nothing', lambda: (
+        len(content_log_rows(content_id)) == rows and db.get_item(content_id)['updated_at'] == updated_at)
+        or content_log_rows(content_id))
+
+    # Errors: 400, values kept, nothing saved.
+    run.check(admin, 'POST', f'{edit}/metadata', 400, data={**form, 'title': 'Smoke Not Saved', 'uid': '0x123'},
+              contains=['UID must be 0x', 'value="Smoke Not Saved"', 'Nothing was saved'])
+    run.check(admin, 'POST', f'{edit}/metadata', 400, data={**form, 'title': ' '}, contains='Title is required.')
+    run.check(admin, 'POST', f'{edit}/metadata', 400, data={**form, 'platforms': []},
+              contains='Pick at least one platform.')
+    run.verify('a refused edit saves nothing', lambda: (
+        db.get_item(content_id)['title'] == 'Smoke Edited' and len(content_log_rows(content_id)) == rows)
+        or db.get_item(content_id)['title'])
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        link_only = execute(cursor, """
+            INSERT INTO content (title, latest_url, category_id, publisher, version)
+            VALUES ('Smoke Link Only', 'https://example.com/latest', %s, 'Smoke Publisher', '1.0') RETURNING id""",
+                            (ids['category_id'],))['id']
+    run.check(admin, 'POST', f'/admin/content/{link_only}/metadata', 400,
+              data={**form, 'title': 'Smoke Link Only', 'latest_url': ''}, contains='needs a latest release URL')
+    run.check(admin, 'POST', '/admin/content/999999/metadata', 404, data=form)
+
+    # Hide and show: a hidden item is a 404 for everyone else, still there for admins.
+    run.check(admin, 'POST', f'{edit}/visibility', 302, data={'csrf_token': csrf_token(admin), 'visible': '0'})
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', f'/item/{content_id}', 404)
+        run.check(admin, 'GET', f'/item/{content_id}', 200, contains='Hidden: only admins')
+        run.check(admin, 'POST', f'{edit}/visibility', 302, data={'csrf_token': csrf_token(admin), 'visible': '1'})
+        run.check(anonymous, 'GET', f'/item/{content_id}', 200, contains='Smoke Edited')
+    run.verify('hide and show are logged', lambda: [row[0] for row in content_log_rows(content_id)][-2:]
+               == ['hide', 'show'] or content_log_rows(content_id))
 
 
 def log_rows(submission_id):

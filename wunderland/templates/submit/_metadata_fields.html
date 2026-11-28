@@ -1,5 +1,6 @@
 {# The metadata inputs of the submission form, also used by the admin review page.
-   Needs: values, errors, categories, platforms, types_without_icons; show_note (default true). -#}
+   Needs: values, errors, categories, platforms, types_without_icons; show_note and show_no_icon (default true).
+   The published item's edit page sets both to false. -#}
 {% import "submit/_macros.html" as m with context %}
                                     <label for="title">Title: <span class="mark">*</span></label>
                                     {{ m.error('title') }}
@@ -49,12 +50,14 @@
                                     {{ m.error('addon_text') }}
                                     <textarea id="addon_text" name="addon_text" rows="3" cols="30">{{ values.get('addon_text') or '' }}</textarea>
 
+                                    {% if show_no_icon|default(true) %}
                                     <label class="forCheckbox" for="no_icon">
                                         <input type="checkbox" id="no_icon" name="no_icon" value="1"{% if values.get('no_icon') %} checked="checked"{% endif %}/>
                                         This content has no icon
                                     </label>
                                     {{ m.error('no_icon') }}
                                     {% if types_without_icons %}<span class="hint">Not needed for {{ types_without_icons|join(', ') }}, which don't use icons.</span>{% endif %}
+                                    {% endif %}
 
                                     {% if show_note|default(true) %}
                                     <label for="submitter_note">Notes for the reviewers:</label>

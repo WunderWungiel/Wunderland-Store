@@ -166,7 +166,7 @@ def upload(title, category_id, publisher, version, icon, screenshot_prefix, scre
 
 
 def get_content(content_id=None, content_type_id=None, category_id=None, platforms=None, search=None, title=None, limit=None, offset=None, start=None, sort_by="updated_at", sort_order="DESC", exclude_content_id=None, random_order=False, content_ids=None, uid=None, updated_since=None,
-                uids=None, include_hidden=False):
+                uids=None, include_hidden=False, visible=None):
 
     sort_fields = {key: value["column"] for key, value in VALID_SORT_FIELDS.items()}
 
@@ -200,6 +200,11 @@ def get_content(content_id=None, content_type_id=None, category_id=None, platfor
     # include_hidden is for admins only: everywhere else a hidden item doesn't exist.
     where_clauses = [] if include_hidden else ["content.visible = TRUE"]
     params = []
+
+    if visible is not None:
+        # With include_hidden, list only visible or only hidden items.
+        where_clauses.append("content.visible = %s")
+        params.append(visible)
 
     if platforms is not None:
         where_clauses.append("""
@@ -291,6 +296,61 @@ def get_content(content_id=None, content_type_id=None, category_id=None, platfor
 def set_content_visible(content_id, visible, cursor=None):
     with _cursor(cursor) as cursor:
         cursor.execute("UPDATE content SET visible = %s WHERE id = %s", (visible, content_id))
+
+
+# Columns editing.py may change through update_content.
+CONTENT_EDIT_COLUMNS = (
+    'title', 'category_id', 'publisher', 'version', 'description', 'latest_url', 'uid', 'addon_text',
+)
+
+
+def lock_content(cursor, content_id):
+    """The raw content row with its platform IDs (sorted), locked until cursor's transaction ends; or None."""
+    cursor.execute("SELECT * FROM content WHERE id = %s FOR UPDATE", (content_id,))
+    row = cursor.fetchone()
+    if row:
+        cursor.execute("SELECT platform_id FROM content_platforms WHERE content_id = %s ORDER BY platform_id",
+                       (content_id,))
+        row['platforms'] = [platform['platform_id'] for platform in cursor.fetchall()]
+    return row
+
+
+def update_content(content_id, values, platforms=None, cursor=None):
+    """Set the given CONTENT_EDIT_COLUMNS and the platforms (a list, replacing the old ones).
+
+    updated_at moves on even for a platforms-only change, since the update checks go by it.
+    """
+    unknown = set(values) - set(CONTENT_EDIT_COLUMNS)
+    if unknown:
+        raise ValueError(f"not editable content columns: {sorted(unknown)}")
+    assignments = [f"{column} = %s" for column in values] + ["updated_at = NOW()"]
+    with _cursor(cursor) as cursor:
+        cursor.execute(f"UPDATE content SET {', '.join(assignments)} WHERE id = %s", [*values.values(), content_id])
+        if platforms is not None:
+            cursor.execute("DELETE FROM content_platforms WHERE content_id = %s", (content_id,))
+            for platform_id in platforms:
+                cursor.execute("INSERT INTO content_platforms (content_id, platform_id) VALUES (%s, %s)",
+                               (content_id, platform_id))
+
+
+def get_content_names():
+    """id, title and the file name columns of every item, hidden ones too: for the missing-files check."""
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT id, title, file, addon_file, icon, screenshot_prefix, screenshot_count FROM content")
+            return cursor.fetchall()
+
+
+def get_submissions_for_content(content_id):
+    """The submissions an item came from (id, status, created_at, submitter's username), oldest first."""
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT submissions.id, submissions.status, submissions.created_at, users.username
+                FROM submissions LEFT JOIN users ON users.id = submissions.user_id
+                WHERE submissions.content_id = %s ORDER BY submissions.id
+            """, (content_id,))
+            return cursor.fetchall()
 
 
 def get_rating_distribution(content_id):

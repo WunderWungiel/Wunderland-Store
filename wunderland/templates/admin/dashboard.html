@@ -12,6 +12,7 @@
                         <table class="details">
                             <tr><th><a href="{{ url_for('admin.submissions') }}">Submissions waiting for review</a></th><td>{{ counts['pending'] }}</td></tr>
                             <tr><th><a href="{{ url_for('admin.submissions', status='draft') }}">Drafts not sent yet</a></th><td>{{ counts['draft'] }}</td></tr>
+                            <tr><th><a href="{{ url_for('admin.content_list') }}">Published content</a></th><td><a href="{{ url_for('admin.content_list', missing=1) }}">With missing files</a> · <a href="{{ url_for('admin.content_list', visibility='hidden') }}">Hidden</a></td></tr>
                         </table>
                         <p><a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
                     </div>

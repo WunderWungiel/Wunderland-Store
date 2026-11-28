@@ -1,6 +1,6 @@
 # Web management, phase 2: edit published content
 
-Status: in progress; step 1 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
+Status: in progress; steps 1–2 of section 7 done. Phase 2 of [management-plan.md](management-plan.md) (section 9), worked out in detail.
 
 Goal: fix published items from `/admin/` instead of pgAdmin and copying files by hand: metadata, visibility,
 replacing and renaming files, screenshots. Every change is logged. Same rules as phase 1: legacy look, no
@@ -122,6 +122,9 @@ the JSON API's `PATCH /content/{id}` will call later.
   (`updated_since`), so a typo fix moves an item up the "new" list. Accepted for now; if it bothers, add a "minor
   edit" box later that sets `updated_at` back in the same transaction.
 - **Hide / Show** buttons; `db.set_content_visible` already exists (phase 1 `admin.show`). No hard delete.
+- Built (step 2): a save where nothing differs doesn't touch the row or the log, so `updated_at` stays. At least one
+  platform is required, except that an item already on none (shown for every platform) may stay that way. The log
+  stores the category as "Type / Name" and platforms as ID lists, so History reads without lookups.
 
 ### 3.7 Audit log
 

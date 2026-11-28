@@ -1,7 +1,7 @@
 """The admin area: review submissions, fix them, approve or reject them."""
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 
-from .. import db, helpers, notify, uploads
+from .. import db, editing, helpers, notify, uploads
 from ..access import admin_required
 from ..config import ALLOWED_FILE_EXTENSIONS, setting
 from .submit import flash_messages, platform_names
@@ -57,6 +57,18 @@ def _shorten(value, limit=80):
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def _change_value(value):
+    if isinstance(value, list):
+        value = ', '.join(str(part) for part in value)
+    return _shorten(value) or '(empty)'
+
+
+def change_label(key):
+    if key in uploads.METADATA_FIELDS:
+        return uploads.METADATA_FIELDS[key][0]
+    return key.replace('_', ' ').capitalize()
+
+
 def describe_changes(action, changes):
     """Lines for one log row's changes, for the History list."""
     changes = changes or {}
@@ -67,9 +79,9 @@ def describe_changes(action, changes):
     lines = []
     for key, value in changes.items():
         if isinstance(value, list) and len(value) == 2:
-            lines.append(f"{key}: {_shorten(value[0]) or '(empty)'} → {_shorten(value[1]) or '(empty)'}")
+            lines.append(f"{change_label(key)}: {_change_value(value[0])} → {_change_value(value[1])}")
         else:
-            lines.append(f"{key}: {_shorten(value)}")
+            lines.append(f"{change_label(key)}: {_change_value(value)}")
     return lines
 
 
@@ -361,3 +373,117 @@ def show(submission_id):
         notify.submission_reviewed(submission_id)
     flash("It's in the store now.", "success")
     return redirect(url_for('store.item', content_id=submission['content_id']))
+
+
+# Published content (docs/management-phase2.md)
+
+VISIBILITY_FILTERS = {'all': None, 'visible': True, 'hidden': False}
+
+
+@admin.route("/content")
+@admin_required
+def content_list():
+    """Every item, hidden ones too, with search and filters."""
+    search = (request.args.get('q') or '').strip()[:200] or None
+    types = {content_type['id']: content_type for content_type in db.get_content_types()}
+    type_id = request.args.get('type') if request.args.get('type') in types else None
+    category_id = request.args.get('category', type=int)
+    category = db.get_category(category_id) if category_id else None
+    if category and type_id and category['type_id'] != type_id:
+        category = None
+    visibility = request.args.get('visibility') if request.args.get('visibility') in VISIBILITY_FILTERS else 'all'
+    only_missing = request.args.get('missing') == '1'
+    content_ids = editing.ids_with_missing_files() if only_missing else None
+
+    rows, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_content(
+        include_hidden=True, visible=VISIBILITY_FILTERS[visibility], search=search, content_type_id=type_id,
+        category_id=category['id'] if category else None, content_ids=content_ids, offset=offset, limit=limit))
+    if out_of_range:
+        return out_of_range
+    for row in rows:
+        row['missing'] = editing.missing_files(row)
+    filters = {'q': search or '', 'type': type_id or '', 'category': category['id'] if category else '',
+               'visibility': visibility, 'missing': '1' if only_missing else ''}
+    return render_template(
+        "admin/content_list.html", items=rows, pages=pages, filters=filters,
+        page_args={name: value for name, value in filters.items() if value and value != 'all'},
+        types=list(types.values()), categories=db.get_categories(content_type_id=type_id))
+
+
+def get_content_or_404(content_id):
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        abort(404)
+    return item
+
+
+def render_edit(item, errors=None, status=200):
+    """The edit page of a published item. errors maps fields to messages from the metadata form."""
+    if errors is not None:
+        values = {name: request.form.get(name, '') for name in editing.EDIT_FIELDS}
+        values['platforms'] = request.form.getlist('platforms')
+    else:
+        values = editing.form_values(item)
+    missing = editing.missing_files(item)
+    files = {
+        'file': item['file'], 'addon_file': item['addon_file'], 'icon': item['icon'],
+        'file_size': helpers.get_file_size(item),
+    }
+    return render_template(
+        "admin/content.html",
+        item=item,
+        values=values,
+        errors=errors or {},
+        files=files,
+        missing=missing,
+        missing_screenshots=[label.split()[1] for label in missing if label.startswith('screenshot ')],
+        version_warning=uploads.version_warning(item['version']),
+        submissions=db.get_submissions_for_content(item['id']),
+        history=history(content_id=item['id']),
+        categories=db.get_categories(),
+        platforms=db.get_platforms(),
+    ), status
+
+
+def back_to_content(content_id, anchor=None):
+    return redirect(url_for('.edit', content_id=content_id, _anchor=anchor))
+
+
+@admin.route("/content/<int:content_id>")
+@admin_required
+def edit(content_id):
+    return render_edit(get_content_or_404(content_id))
+
+
+@admin.route("/content/<int:content_id>/metadata", methods=['POST'])
+@admin_required
+def edit_metadata(content_id):
+    result = editing.save_metadata(content_id, request.form, g.user['id'])
+    if result is None:
+        abort(404)
+    errors, changes = result
+    if errors:
+        flash("Nothing was saved; see below.", "danger")
+        return render_edit(get_content_or_404(content_id), errors, 400)
+    if not changes:
+        flash("Nothing changed.", "info")
+    else:
+        flash("Saved.", "success")
+        warning = uploads.version_warning(request.form.get('version'))
+        if warning and 'version' in changes:
+            flash(warning, "warning")
+    return back_to_content(content_id, 'metadata')
+
+
+@admin.route("/content/<int:content_id>/visibility", methods=['POST'])
+@admin_required
+def visibility(content_id):
+    visible = request.form.get('visible') == '1'
+    changed = editing.set_visible(content_id, visible, g.user['id'])
+    if changed is None:
+        abort(404)
+    if changed:
+        flash("It's in the store now." if visible else "Hidden: only admins can see it now.", "success")
+    else:
+        flash("It already was " + ("visible." if visible else "hidden."), "info")
+    return back_to_content(content_id, 'metadata')

@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}Content • Admin • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem listHeader">
+                        <h1>Published content</h1>
+                        <form action="{{ url_for('admin.content_list') }}" method="get" class="Form filterForm">
+                            <fieldset>
+                                <input type="text" name="q" value="{{ filters['q'] }}" placeholder="Title" size="15" maxlength="200"/>
+                                <select name="type">
+                                    <option value="">All types</option>
+                                    {% for content_type in types %}
+                                    <option value="{{ content_type['id'] }}"{% if filters['type'] == content_type['id'] %} selected="selected"{% endif %}>{{ content_type['name'] }}</option>
+                                    {% endfor %}
+                                </select>
+                                <select name="category">
+                                    <option value="">All categories</option>
+                                    {% for category in categories %}
+                                    <option value="{{ category['id'] }}"{% if filters['category'] == category['id'] %} selected="selected"{% endif %}>{{ category['content_type']['name'] }} / {{ category['name'] }}</option>
+                                    {% endfor %}
+                                </select>
+                                <select name="visibility">
+                                    {% for name, label in (('all', 'Visible and hidden'), ('visible', 'Visible'), ('hidden', 'Hidden')) %}
+                                    <option value="{{ name }}"{% if filters['visibility'] == name %} selected="selected"{% endif %}>{{ label }}</option>
+                                    {% endfor %}
+                                </select>
+                                <label class="forCheckbox"><input type="checkbox" name="missing" value="1"{% if filters['missing'] %} checked="checked"{% endif %}/> Missing files</label>
+                                <input type="submit" class="Btn" value="Filter"/>
+                            </fieldset>
+                        </form>
+                    </div>
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for item in items %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail">
+                                <img src="{{ url_for('content', filename='icons/' ~ item['icon']) }}" width="46" height="46" alt=""/>
+                            </td>
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('admin.edit', content_id=item['id']) }}">{{ item['title'] }}</a>
+                                </h2>
+                                #{{ item['id'] }} · {{ item['content_type']['name'] }} / {{ item['category']['name'] }} · {{ item['version'] }}
+                                {% if not item['visible'] %} · <b>hidden</b>{% endif %}
+                                {% if item['missing'] %}<br/><span class="taken">Missing: {{ item['missing'] | join(', ') }}</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">Nothing here</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('admin.content_list', page=pages.previous, **page_args) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('admin.content_list', page=pages.next, **page_args) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

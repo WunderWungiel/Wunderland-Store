@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}Edit: {{ item['title'] }} • Admin • Wunderland Store{% endblock %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>{% endmacro %}
+
+{% macro on_disk(label) -%}
+{% if label in missing %}<span class="taken">missing</span>{% else %}on disk{% endif %}
+{%- endmacro %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>Edit: {{ item['title'] }}</h1>
+                        <table class="details">
+                            <tr><th>Item</th><td><a href="{{ url_for('store.item', content_id=item['id']) }}">#{{ item['id'] }} in the store</a>
+                                · {% if item['visible'] %}visible{% else %}<b>hidden</b>: only admins can see it{% endif %}</td></tr>
+                            <tr><th>Updated</th><td>{{ item['updated_at'].strftime('%Y-%m-%d %H:%M') }} (added {{ item['created_at'].strftime('%Y-%m-%d') }})</td></tr>
+                            <tr><th>Submissions</th><td>
+                                {% for submission in submissions %}<a href="{{ url_for('admin.review', submission_id=submission['id']) }}">#{{ submission['id'] }}</a> by {{ submission['username'] or 'a deleted user' }}, {{ submission['created_at'].strftime('%Y-%m-%d') }}{{ '; ' if not loop.last }}{% else %}None: added before submissions existed{% endfor %}</td></tr>
+                        </table>
+                        {% if version_warning %}<div class="alert alert-warning">{{ version_warning }}</div>{% endif %}
+
+                        <h3 id="metadata">1. Metadata</h3>
+                        <form action="{{ url_for('admin.edit_metadata', content_id=item['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+{% with show_note = false, show_no_icon = false %}{% include "submit/_metadata_fields.html" %}{% endwith %}
+                                <span class="hint">Saving moves the item up the store's "newest" list and counts as an update for phones.</span>
+                                <br/><input type="submit" class="Btn" value="Save metadata"/>
+                            </fieldset>
+                        </form>
+                        <form action="{{ url_for('admin.visibility', content_id=item['id']) }}" method="post" class="inline">
+                            {{ csrf() }}
+                            {% if item['visible'] %}
+                            <input type="hidden" name="visible" value="0"/>
+                            <input type="submit" class="Btn" value="Hide"/> <span class="hint">Only admins see a hidden item; links to it give 404.</span>
+                            {% else %}
+                            <input type="hidden" name="visible" value="1"/>
+                            <input type="submit" class="Btn" value="Show in the store"/>
+                            {% endif %}
+                        </form>
+
+                        <h3 id="files">2. Files</h3>
+                        <table class="details">
+                            <tr><th>Main file</th><td>{% if files['file'] %}files/{{ files['file'] }} · {{ on_disk('file') }}{% if 'file' not in missing %} · {{ files['file_size'] | naturalsize }}{% endif %}{% else %}None{% endif %}</td></tr>
+                            <tr><th>Latest release</th><td>{{ item['latest_url'] or 'None' }}</td></tr>
+                            <tr><th>Extra file</th><td>{% if files['addon_file'] %}files/{{ files['addon_file'] }} · {{ on_disk('extra file') }}{% else %}None{% endif %}</td></tr>
+                            <tr><th>Icon</th><td>icons/{{ files['icon'] }} · {{ on_disk('icon') }}{% if not item['content_type']['show_icons'] %} · {{ item['content_type']['name'] }} don't show icons{% endif %}</td></tr>
+                        </table>
+
+                        <h3 id="screenshots">3. Screenshots</h3>
+                        <table class="details">
+                            <tr><th>Prefix</th><td>{{ item['screenshot_prefix'] or 'None' }}</td></tr>
+                            <tr><th>Screenshots</th><td>{{ item['screenshot_count'] }}{% if missing_screenshots %} · <span class="taken">missing: {{ missing_screenshots | join(', ') }}</span>{% endif %}</td></tr>
+                        </table>
+                        <p class="hint">Changing files and screenshots here comes next; until then they're changed on the server.</p>
+
+                        {% include "admin/_history.html" %}
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.content_list') }}">Content</a> |
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

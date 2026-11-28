@@ -22,7 +22,9 @@
                     {% if preview %}
                     <div class="alert alert-warning">Preview of a submission: nothing is published yet. <a href="{{ url_for('admin.review', submission_id=preview) }}">Back to the review</a></div>
                     {% elif not item['visible'] %}
-                    <div class="alert alert-warning">Hidden: only admins can see this page.</div>
+                    <div class="alert alert-warning">Hidden: only admins can see this page. <a href="{{ url_for('admin.edit', content_id=item['id']) }}">Edit</a></div>
+                    {% elif is_admin() %}
+                    <div class="alert alert-info">Admin: <a href="{{ url_for('admin.edit', content_id=item['id']) }}">Edit this item</a></div>
                     {% endif %}
                     <div class="contentItem" id="{{ item['id'] }}">
                         <table class="contentInfo">
