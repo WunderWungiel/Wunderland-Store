@@ -449,6 +449,7 @@ def read(path):
 
 
 def _run_admin_checks(run, ids, staging, content, user):
+    from wunderland import uploads
     submission_id = ids['submission_id']
     with app.test_client() as client:
         run.check(client, 'GET', '/admin/', 302, location='/login?next=')
@@ -563,6 +564,30 @@ def _run_admin_checks(run, ids, staging, content, user):
         run.check(admin, 'POST', f'/admin/submissions/{hidden_id}/show', 302, data={'csrf_token': csrf_token(admin)})
         run.check(anonymous, 'GET', item_path, 200, contains='Smoke Hidden Approval', lacks='Hidden: only admins')
 
+    # "Publish now" is for admins only: a user's tick is ignored, an admin's approves in the same request.
+    run.check(user, 'GET', '/content/upload', 200, lacks='Publish now')
+    run.check(admin, 'GET', '/content/upload', 200, contains='Publish now')
+    ignored_id = new_submission('Smoke Ignored Publish', file=upload('ignored.sis', b'ignored'), publish_now='1')
+    run.verify('a user\'s "Publish now" only sends it for review', lambda: (
+        db.get_submission(ignored_id)['status'] == 'pending' or db.get_submission(ignored_id)['status']))
+    response = run.check(admin, 'POST', '/content/upload', 302, location='/item/', data=submission_form(
+        admin, ids, title='Smoke Published Now', file=upload('nowapp.sis', b'published now'), publish_now='1'))
+    item_path = urlsplit(response.headers['Location']).path if response is not None else '/item/0'
+    published = db.get_submission(latest_submission_id())
+    run.verify('"Publish now" creates an approved submission and its item', lambda: (
+        published['status'] == 'approved' and published['user_id'] == ids['admin_id']
+        and published['reviewed_by'] == ids['admin_id'] and item_path == f"/item/{published['content_id']}"
+        and read(os.path.join(content, 'files', 'SmokePublishedNow.sis')) == b'published now') or (
+        published['status'], item_path, sorted(os.listdir(os.path.join(content, 'files')))))
+    run.check(admin, 'GET', item_path, 200, contains='Smoke Published Now')
+    # When approval fails, the upload stays pending and the admin lands on its review page.
+    with mock.patch.object(uploads, 'approval_problems', return_value={'prefix': 'Smoke naming problem.'}):
+        run.check(admin, 'POST', '/content/upload', 302, location='/admin/submissions/', data=submission_form(
+            admin, ids, title='Smoke Publish Refused', file=upload('refused.sis', b'refused'), publish_now='1'))
+    refused = db.get_submission(latest_submission_id())
+    run.verify('a refused "Publish now" leaves the submission pending', lambda: (
+        refused['title'] == 'Smoke Publish Refused' and refused['status'] == 'pending') or refused['status'])
+
 
 def csrf_token(client):
     with client.session_transaction() as session:
@@ -620,11 +645,13 @@ def run_checks(ids):
         run.check(client, 'GET', '/confirm/not-a-real-token', 200)
         run.verify('padded google_site_verification is trimmed', check_verification_token_trimmed)
         run.check(client, 'GET', '/robots.txt', 200,
-                  contains=['Disallow: /StoreData/', 'Sitemap: https://'] if config['allow_indexing'] else 'Disallow: /')
+                  contains=['Disallow: /StoreData/', 'Disallow: /admin/', 'Disallow: /submissions', 'Sitemap: https://']
+                  if config['allow_indexing'] else 'Disallow: /')
         if config['allow_indexing']:
             with mock.patch.object(helpers, 'CANONICAL_URL', urlsplit('https://shop.example/store/')):
                 run.check(client, 'GET', '/robots.txt', 200, contains=[
                     'Disallow: /store/StoreData/', 'Disallow: /store/api/', 'Disallow: /store/content/upload',
+                    'Disallow: /store/admin/', 'Disallow: /store/submissions',
                     'Sitemap: https://shop.example/store/sitemap.xml'], lacks='Disallow: /StoreData/')
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True, contains=[
             '/home</loc>', '/content/apps</loc>', f"/content/apps?category_id={ids['category_id']}</loc>",

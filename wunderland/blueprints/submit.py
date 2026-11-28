@@ -101,6 +101,15 @@ def upload():
         flash("Your upload was saved as a draft. Fix what's marked below, then send it for review.", "danger")
         return render_form(db.get_submission(submission_id), errors, 400)
 
+    if is_admin() and request.form.get('publish_now'):
+        try:
+            content = uploads.publish(submission_id, g.user['id'])
+        except uploads.PublishError as error:
+            flash(f"{error} It's waiting for review instead.", "danger")
+            return redirect(url_for('admin.review', submission_id=submission_id))
+        flash("Published.", "success")
+        return redirect(url_for('store.item', content_id=content['id']))
+
     flash("Thanks! Your submission is waiting for review.", "success")
     return redirect(url_for('.view', submission_id=submission_id))
 

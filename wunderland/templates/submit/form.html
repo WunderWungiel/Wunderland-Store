@@ -68,6 +68,11 @@
 
                                     <br/><br/>
                                     {% if not submission %}
+                                    {% if is_admin() %}
+                                    <label class="forCheckbox"><input type="checkbox" name="publish_now" value="1"/> Publish now</label>
+                                    <span class="hint">Approves it straight away if nothing is missing, with the default file names. Otherwise it's saved like any other upload.</span>
+                                    <br/>
+                                    {% endif %}
                                     <input type="submit" class="Btn" value="Upload"/>
                                     {% elif submission['status'] == 'draft' %}
                                     <input type="submit" class="Btn" name="send" value="Send for review"/>

@@ -240,6 +240,8 @@ ROBOTS_DISALLOW = (
     '/api/',
     '/StoreData/',
     '/content/upload',
+    '/submissions',
+    '/admin/',
 )
 
 

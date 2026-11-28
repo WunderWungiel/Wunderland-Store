@@ -1,142 +1,15 @@
-import os
 from datetime import datetime, timezone
-from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element, SubElement
 
 from flask import Blueprint, Response, abort, g, request, session, flash, redirect, render_template, url_for
-from werkzeug.utils import secure_filename
 
 from .. import db, helpers
 from ..access import is_admin
-from ..config import CONTENT_DIR, config
+from ..config import config
 
 store = Blueprint('store', __name__)
 
-
-# The old admin-only form, until admins publish through the submission form.
-@store.route("/content/upload/direct", methods=['GET', 'POST'])
-def upload():
-
-    if (g.user and g.user['role'] != 'admin') or not g.user:
-        return redirect(url_for('.root'))
-
-    if request.method == 'GET':
-        platforms = db.get_platforms()
-        categories = db.get_categories()
-        return render_template("upload.html", platforms=platforms, categories=categories)
-
-    prefix = request.form.get('prefix')
-    title = request.form.get('title')
-    file = request.files.get('file')
-    latest_url = request.form.get('latest_url', '').strip() or None
-    category_id = request.form.get('category_id')
-    description = request.form.get('description')
-    publisher = request.form.get('publisher')
-    version = request.form.get('version')
-    platforms = request.form.getlist('platforms')
-    icon = request.files.get('icon')
-    screenshots = [screenshot for screenshot in request.files.getlist('screenshots') if screenshot.filename]
-    addon_text = request.form.get('addon_text')
-    addon_file = request.files.get('addon_file')
-    uid = request.form.get('uid')
-
-    if not all([prefix, title, category_id, description, publisher, version, platforms]):
-        flash("Missing required parameters!", "danger")
-        return redirect(url_for('.upload'))
-
-    if not icon:
-        flash("An icon is required!", "danger")
-        return redirect(url_for('.upload'))
-
-    prefix = secure_filename(prefix)
-    if not prefix:
-        flash("Invalid prefix.", "danger")
-        return redirect(url_for('.upload'))
-
-    if not file and not latest_url:
-        flash("Either a file or a latest release URL is required!", "danger")
-        return redirect(url_for('.upload'))
-
-    if latest_url and urlparse(latest_url).scheme not in ("http", "https"):
-        flash("Latest release URL must be an http(s) URL.", "danger")
-        return redirect(url_for('.upload'))
-
-    if not db.get_category(category_id):
-        return redirect(url_for('.upload'))
-
-    if any(not db.get_platform(platform_id) for platform_id in platforms):
-        return redirect(url_for('.upload'))
-
-    icon_extension = os.path.splitext(icon.filename)[1].lower().lstrip('.')
-    if icon_extension != "png":
-        flash("Invalid icon extension.", "danger")
-        return redirect(url_for('.upload'))
-
-    screenshot_extensions = [os.path.splitext(screenshot.filename)[1].lower().lstrip('.') for screenshot in screenshots]
-    if not all(extension == "jpg" for extension in screenshot_extensions):
-        flash("Invalid screenshot extensions.", "danger")
-        return redirect(url_for('.upload'))
-
-    file_name = None
-    if file:
-        file_extension = os.path.splitext(file.filename)[1].lower().lstrip('.')
-        file_name = f"{prefix}.{file_extension}"
-
-    addon_file_name = None
-    if addon_file:
-        addon_extension = os.path.splitext(secure_filename(addon_file.filename))[1].lower().lstrip('.')
-        addon_file_name = f"{prefix}_addon.{addon_extension}" if addon_extension else f"{prefix}_addon"
-
-    uploads = [(icon, os.path.join(CONTENT_DIR, "icons", f"{prefix}.{icon_extension}"))]
-    if file:
-        uploads.append((file, os.path.join(CONTENT_DIR, "files", file_name)))
-    if addon_file:
-        uploads.append((addon_file, os.path.join(CONTENT_DIR, "files", addon_file_name)))
-    for i, screenshot in enumerate(screenshots):
-        uploads.append((screenshot, os.path.join(CONTENT_DIR, "screenshots", f"{prefix}{i+1}.{screenshot_extensions[i]}")))
-
-    if db.prefix_in_use(prefix) or any(os.path.exists(path) for _, path in uploads):
-        flash("This prefix is already in use.", "danger")
-        return redirect(url_for('.upload'))
-
-    written = []
-    try:
-        for upload_file, path in uploads:
-            # Exclusively create each file; preflight checks alone can race.
-            with open(path, 'xb') as destination:
-                written.append(path)
-                upload_file.save(destination)
-
-        db.upload(
-            title=title,
-            file=file_name,
-            latest_url=latest_url,
-            category_id=category_id,
-            description=description,
-            publisher=publisher,
-            version=version,
-            icon=f"{prefix}.{icon_extension}",
-            screenshot_prefix=prefix,
-            screenshot_count=len(screenshots),
-            addon_text=addon_text,
-            addon_file=addon_file_name,
-            uid=uid,
-            platforms=platforms
-        )
-    except Exception as error:
-        for path in written:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-        if isinstance(error, FileExistsError):
-            flash("This prefix is already in use.", "danger")
-            return redirect(url_for('.upload'))
-        raise
-
-    return redirect(url_for('.root'))
-    
 
 @store.route("/content/<int:content_id>/rate", methods=['GET', 'POST'])
 def rate(content_id):
