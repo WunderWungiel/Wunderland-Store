@@ -24,6 +24,24 @@ email:
 # Directory with the uploaded files, icons, screenshots and news, served at
 # /static/content/. A relative path is resolved against the repo root.
 content_dir: "content"
+# Directory for uploads waiting for review. It must not be inside content_dir,
+# which is served to everyone. A relative path is resolved against the repo root.
+submissions_dir: "submissions"
+# Uploads. All optional; the values below are the defaults.
+# Largest upload request, in bytes or with a K, M or G suffix (binary units).
+# nginx and the app's temp directory need room for a few uploads this size.
+# max_upload_size: "1G"
+# max_screenshots: 10
+# Drafts and pending submissions a user may have open at once (admins: no limit).
+# max_pending_submissions: 5
+# Extensions accepted for the main file and the extra file, without the dot.
+# allowed_file_extensions: ["7z", "jar", "n-gage", "nth", "sis", "sisx", "zip"]
+# `flask clean` deletes drafts unchanged for this many days, and the staged
+# files of submissions rejected or withdrawn this many days ago.
+# draft_retention_days: 30
+# submission_retention_days: 30
+# Email submitters when their submission is approved or rejected.
+# notify_submitters: false
 allow_indexing: true
 per_page: 10
 platforms:

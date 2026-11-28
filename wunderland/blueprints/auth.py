@@ -5,6 +5,7 @@ from flask import Blueprint, current_app, g, request, session, flash, render_tem
 from psycopg.errors import UniqueViolation
 
 from .. import csrf, db, helpers, mail
+from ..access import safe_next
 
 auth = Blueprint('auth', __name__)
 
@@ -12,28 +13,31 @@ auth = Blueprint('auth', __name__)
 @auth.route("/login", methods=['GET', 'POST'])
 def login():
 
+    next_url = safe_next(request.values.get('next'))
+
     if g.user:
-        return redirect(url_for('store.root'))
+        return redirect(next_url or url_for('store.root'))
 
     if request.method == 'GET':
-        return render_template("auth/login.html")
+        return render_template("auth/login.html", next_url=next_url)
 
     email = request.form.get('email', '').strip().lower()
     password = request.form.get('password')
 
+    def fail(message):
+        flash(message, "danger")
+        return redirect(url_for('.login', next=next_url))
+
     if not email or not password:
-        flash("Missing parameters!", "danger")
-        return redirect(url_for('.login'))
+        return fail("Missing parameters!")
 
     user = db.check_credentials(email, password)
 
     if not user:
-        flash("Invalid credentials!", "danger")
-        return redirect(url_for('.login'))
+        return fail("Invalid credentials!")
 
     if not user['confirmed']:
-        flash("Please confirm your email!", "danger")
-        return redirect(url_for('.login'))
+        return fail("Please confirm your email!")
 
     token = db.create_session(user['id'])
     session.clear()
@@ -41,7 +45,7 @@ def login():
     session['token'] = token
 
     flash("Logged in!", "success")
-    return redirect(url_for('store.root'))
+    return redirect(next_url or url_for('store.root'))
 
 
 @auth.route("/register", methods=['GET', 'POST'])

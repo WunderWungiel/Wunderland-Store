@@ -521,6 +521,15 @@ def run_checks(ids):
         run.check(client, 'GET', '/profile', 200, contains='smokeadmin')
         run.check(client, 'GET', f'/logout?csrf_token={csrf_token(client)}', 302, location='/home')
         run.check(client, 'GET', '/profile', 302, location='/login')
+        # next= brings the user back after logging in, but only to a path on this site.
+        run.check(client, 'GET', '/login?next=/profile', 200, contains='name="next" value="/profile"')
+        run.check(client, 'POST', '/login', 302, location='/home', data={
+            'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': '//evil.example/', 'csrf_token': csrf_token(client)})
+        run.check(client, 'GET', '/profile', 200)  # logging in starts a new session and CSRF token
+        run.check(client, 'GET', f'/logout?csrf_token={csrf_token(client)}', 302, location='/home')
+        run.check(client, 'GET', '/login', 200)
+        run.check(client, 'POST', '/login', 302, location='/profile', data={
+            'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': '/profile', 'csrf_token': csrf_token(client)})
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

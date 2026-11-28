@@ -1,9 +1,10 @@
 import logging
+import math
 import os
 import re
 from urllib.parse import urlsplit
 
-from flask import current_app, has_request_context, request, url_for
+from flask import current_app, flash, has_request_context, redirect, request, url_for
 from markupsafe import Markup, escape
 
 from .config import CANONICAL_URL, CONTENT_DIR, config
@@ -90,6 +91,45 @@ def generate_pages(page, total_pages):
         'previous': page - 1 if page > 1 else None,
         'total': total_pages
     }
+
+
+# PostgreSQL's OFFSET is a bigint; a larger one is an error, not an empty page.
+MAX_OFFSET = 2**63 - 1
+
+
+def _redirect_to_page(page, message):
+    flash(message, "danger")
+    request_args = request.args.to_dict()
+    request_args['page'] = page
+    return redirect(url_for(request.endpoint, **request.view_args, **request_args))
+
+
+def paginate(fetch, per_page=None):
+    """Fetch the page that ?page= asks for.
+
+    fetch(offset, limit) returns (rows, total). Returns (rows, pages, None), or
+    (None, None, redirect) when the page is out of range. per_page defaults to the config's.
+    """
+    page = request.args.get('page', 1, type=int)
+    per_page = per_page or config['per_page']
+
+    if page < 1:
+        return None, None, _redirect_to_page(1, "Invalid page. Redirected to the first page.")
+
+    offset = (page - 1) * per_page
+    rows, total = fetch(offset, per_page) if offset <= MAX_OFFSET else ([], 0)
+
+    # Past the end the query returns no rows, so it can't report the total either.
+    if not rows and page > 1:
+        _, total = fetch(0, 1)
+
+    total_pages = max(1, math.ceil(total / per_page))
+
+    if page > total_pages:
+        return None, None, _redirect_to_page(total_pages, "Invalid page. Redirected to the last page.")
+
+    return rows, generate_pages(page, total_pages), None
+
 
 def to_version(symbian_version):
     match = re.match(r"(\d+)\.(\d+)\((\d+)\)", symbian_version)

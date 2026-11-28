@@ -1,6 +1,8 @@
-import yaml
 import os
+import re
 from urllib.parse import urlsplit
+
+import yaml
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,6 +46,49 @@ REQUIRED_KEYS = {
     'platforms.qtstore': (_is_list_of(_is_str), "a list of platform names"),
     'platforms.client': (_is_list_of(_is_str), "a list of platform names"),
     'clients': (lambda value: value is None or _is_list_of(_is_int)(value), "a list of content IDs"),
+}
+
+_SIZE_UNITS = {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}
+
+
+def parse_size(value):
+    """A size in bytes from an integer or a string such as "500M" or "1G" (binary units)."""
+    if _is_int(value):
+        return value
+    match = re.fullmatch(r"\s*(\d+)\s*([KMG]?)B?\s*", value, re.IGNORECASE) if _is_str(value) else None
+    if not match:
+        raise ValueError(f"not a size: {value!r}")
+    return int(match.group(1)) * _SIZE_UNITS[match.group(2).upper()]
+
+
+def _is_size(value):
+    try:
+        return parse_size(value) > 0
+    except ValueError:
+        return False
+
+
+def _is_positive_int(value):
+    return _is_int(value) and value > 0
+
+
+def _is_extension(value):
+    return _is_str(value) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", value) is not None
+
+
+# Keys with a default, read through setting(): check, what the check expects, default.
+OPTIONAL_KEYS = {
+    'max_upload_size': (_is_size, "a size in bytes, or a string such as \"500M\" or \"1G\"", "1G"),
+    'max_screenshots': (_is_positive_int, "a positive integer", 10),
+    'max_pending_submissions': (_is_positive_int, "a positive integer", 5),
+    'allowed_file_extensions': (
+        lambda value: isinstance(value, list) and value != [] and all(_is_extension(item) for item in value),
+        "a non-empty list of file extensions without the dot",
+        ['7z', 'jar', 'n-gage', 'nth', 'sis', 'sisx', 'zip'],
+    ),
+    'draft_retention_days': (_is_positive_int, "a positive integer", 30),
+    'submission_retention_days': (_is_positive_int, "a positive integer", 30),
+    'notify_submitters': (lambda value: isinstance(value, bool), "true or false", False),
 }
 
 SECRET_KEYS = {'secret_key', 'email.password'}
@@ -108,6 +153,15 @@ def _validate(data):
     if content_dir is not None and not (_is_str(content_dir) and content_dir.strip()):
         problems.append(f"content_dir must be a non-empty string, got {content_dir!r}")
 
+    submissions_dir = data.get('submissions_dir')
+    if submissions_dir is not None and not (_is_str(submissions_dir) and submissions_dir.strip()):
+        problems.append(f"submissions_dir must be a non-empty string, got {submissions_dir!r}")
+
+    for key, (check, expected, _) in OPTIONAL_KEYS.items():
+        value = data.get(key)
+        if value is not None and not check(value):
+            problems.append(f"{key} must be {expected}, got {value!r}")
+
     verification = data.get('google_site_verification')
     if verification is not None and not (_is_str(verification) and verification.strip()):
         problems.append(f"google_site_verification must be a non-empty string, got {verification!r}")
@@ -157,3 +211,17 @@ GOOGLE_SITE_VERIFICATION = (config.get('google_site_verification') or '').strip(
 
 # Uploaded files, icons, screenshots and news. Optional; a relative path is resolved against the repo root.
 CONTENT_DIR = os.path.normpath(os.path.join(ROOT_DIR, config.get('content_dir') or 'content'))
+
+
+def setting(key):
+    """An OPTIONAL_KEYS value from the config, or its default when the key is left out."""
+    value = config.get(key)
+    return OPTIONAL_KEYS[key][2] if value is None else value
+
+
+# Staged uploads waiting for review. Never under CONTENT_DIR, which is served as it is.
+SUBMISSIONS_DIR = os.path.normpath(os.path.join(ROOT_DIR, config.get('submissions_dir') or 'submissions'))
+MAX_UPLOAD_SIZE = parse_size(setting('max_upload_size'))
+ALLOWED_FILE_EXTENSIONS = frozenset(extension.lower() for extension in setting('allowed_file_extensions'))
+if os.path.commonpath([SUBMISSIONS_DIR, CONTENT_DIR]) == CONTENT_DIR:
+    raise ValueError(f"submissions_dir in {path} must not be inside content_dir, which is served to everyone")

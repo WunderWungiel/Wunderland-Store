@@ -1,5 +1,4 @@
 import os
-import math
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
@@ -12,43 +11,6 @@ from .. import db, helpers
 from ..config import CONTENT_DIR, config
 
 store = Blueprint('store', __name__)
-
-# PostgreSQL's OFFSET is a bigint; a larger one is an error, not an empty page.
-MAX_OFFSET = 2**63 - 1
-
-
-def _redirect_to_page(page, message):
-    flash(message, "danger")
-    request_args = request.args.to_dict()
-    request_args['page'] = page
-    return redirect(url_for(request.endpoint, **request.view_args, **request_args))
-
-
-def _paginate(fetch):
-    """Fetch the page that ?page= asks for.
-
-    fetch(offset, limit) returns (rows, total). Returns (rows, pages, None), or
-    (None, None, redirect) when the page is out of range.
-    """
-    page = request.args.get('page', 1, type=int)
-    per_page = config['per_page']
-
-    if page < 1:
-        return None, None, _redirect_to_page(1, "Invalid page. Redirected to the first page.")
-
-    offset = (page - 1) * per_page
-    rows, total = fetch(offset, per_page) if offset <= MAX_OFFSET else ([], 0)
-
-    # Past the end the query returns no rows, so it can't report the total either.
-    if not rows and page > 1:
-        _, total = fetch(0, 1)
-
-    total_pages = max(1, math.ceil(total / per_page))
-
-    if page > total_pages:
-        return None, None, _redirect_to_page(total_pages, "Invalid page. Redirected to the last page.")
-
-    return rows, helpers.generate_pages(page, total_pages), None
 
 
 @store.route("/content/upload", methods=['GET', 'POST'])
@@ -272,7 +234,7 @@ def search():
     if not query:
         return render_template("search.html")
 
-    results, pages, out_of_range = _paginate(lambda offset, limit: db.get_content(
+    results, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_content(
         search=query,
         platforms=[g.platform['id']] if g.platform else None,
         offset=offset,
@@ -334,7 +296,7 @@ def content(content_type_id):
         flash("Invalid category.", "danger")
         return redirect(url_for('.content', content_type_id=content_type['id']))
 
-    results, pages, out_of_range = _paginate(lambda offset, limit: db.get_content(
+    results, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_content(
         content_type_id=content_type['id'],
         category_id=category_id,
         platforms=[g.platform['id']] if g.platform else None,
@@ -473,7 +435,7 @@ def _root():
 @store.route("/home")
 def root():
 
-    news, pages, out_of_range = _paginate(lambda offset, limit: db.get_news(offset=offset, limit=limit))
+    news, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_news(offset=offset, limit=limit))
 
     if out_of_range:
         return out_of_range
