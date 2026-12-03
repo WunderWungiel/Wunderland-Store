@@ -71,7 +71,7 @@ Every change, and every review decision, is logged in the `admin_log` table and 
 `allow_indexing` in `config.yaml` decides what crawlers get:
 
 - `false`: `/robots.txt` is `static/robots.txt`, which disallows everything.
-- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data, the upload and submission pages and the admin area, and points at `/sitemap.xml`, which lists the home page, every content type and category with content, every visible item (with its screenshots page) and every news post.
+- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data, the upload and submission pages and the admin area, and points at `/sitemap.xml`, which lists the home page, the news list, every content type and category with content, every visible item (with its screenshots page) and every news post.
 
 The disallowed paths carry the path prefix of `canonical_url`, like the `Sitemap:` line. Crawlers only read `/robots.txt` at the root of the host, so a deployment under a prefix must have the proxy serve it there.
 

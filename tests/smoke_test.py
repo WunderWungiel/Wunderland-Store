@@ -1020,9 +1020,14 @@ def run_checks(ids):
     # Logged-out web pages.
     with app.test_client() as client:
         run.check(client, 'GET', '/', 301, location='/home')
-        run.check(client, 'GET', '/home', 200, contains=NEWS_TITLE)
+        # The home page: the newest news post above the newest content of every type.
+        run.check(client, 'GET', '/home', 200, contains=[NEWS_TITLE, TITLE, 'Applications • Utilities', '/news"'],
+                  lacks=HIDDEN_TITLE)
         run.check(client, 'GET', '/home?page=0', 302)
         run.check(client, 'GET', '/home?page=99', 302)
+        run.check(client, 'GET', '/news', 200, contains=[NEWS_TITLE, '<title>News • '], lacks=TITLE)
+        run.check(client, 'GET', '/news?page=0', 302)
+        run.check(client, 'GET', '/news?page=99', 302)
         run.check(client, 'GET', '/content/apps', 200, contains=TITLE)
         run.check(client, 'GET', f"/content/apps?category_id={ids['category_id']}", 200,
                   contains=[TITLE, 'Applications • Utilities • ', 'content="Utilities applications"'])
@@ -1074,7 +1079,7 @@ def run_checks(ids):
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True, contains=[
             '/home</loc>', '/content/apps</loc>', f"/content/apps?category_id={ids['category_id']}</loc>",
             f'/item/{content_id}</loc>', f'/content/{content_id}/images</loc>', f'/news/{news_id}</loc>',
-            '<lastmod>'], lacks='/content/games</loc>')  # the seed data has no games
+            '/news</loc>', '<lastmod>'], lacks='/content/games</loc>')  # the seed data has no games
         run.check(client, 'GET', '/static/css/style.css', 200)
         run.check(client, 'GET', f'/static/content/icons/{PREFIX}.png', 200, contains='PNG')
         # Phones choose the installer by Content-Type, so these must not depend on the host's /etc/mime.types.
@@ -1127,7 +1132,8 @@ def run_checks(ids):
         platform_id = config['platforms']['client'][0]
         cached = {'Cache-Control': 'public, max-age=3600'}
         run.check(client, 'GET', '/api/v1/', 200, api=True, headers={'Cache-Control': 'no-cache'}, contains=[
-            '"api_version"', '/api/v1/platforms', '/api/v1/news"', '/api/v1/clients"'])
+            '"api_version"', '/api/v1/platforms', '/api/v1/news"', '/api/v1/clients"',
+            '/api/v1/content?sort=created_at"'])
         run.check(client, 'HEAD', '/api/v1/', 200)
         run.check(client, 'GET', '/api/v1/content-types', 200, api=True, contains='"show_icons"', headers=cached)
         run.check(client, 'GET', '/api/v1/content-types/apps', 200, api=True, contains='"Applications"')

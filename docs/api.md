@@ -413,6 +413,7 @@ Server info. It doesn't touch the database, so it's also a cheap check that the 
       "clients": "http://ovi.wunderwungiel.pl/api/v1/clients",
       "content": "http://ovi.wunderwungiel.pl/api/v1/content",
       "content_types": "http://ovi.wunderwungiel.pl/api/v1/content-types",
+      "latest": "http://ovi.wunderwungiel.pl/api/v1/content?sort=created_at",
       "news": "http://ovi.wunderwungiel.pl/api/v1/news",
       "platforms": "http://ovi.wunderwungiel.pl/api/v1/platforms",
       "web": "http://ovi.wunderwungiel.pl/home"
@@ -429,6 +430,9 @@ Server info. It doesn't touch the database, so it's also a cheap check that the 
 - `server_time` is the server's clock. Old phones often have the wrong date; compare it with the device clock before
   showing "updated 3 days ago" or building an `updated_since` value.
 - `links` may gain entries as endpoints are added.
+- `links.latest` is the newest content of every type, newest first: what the web store shows on its home page, and
+  the suggested home screen for clients. Add `&platform=` to it (see [Platform filter](#platform-filter)) and
+  `&page=` to page through it.
 
 ### `GET /content-types`
 

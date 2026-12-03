@@ -143,3 +143,16 @@ form.inline {
 .contentList .contentType .title {
     margin: 0 0 2px;
 }
+
+/* Home page: the newest news post as one line above the newest content of every type */
+.contentItem.homeNews {
+    padding: 8px 5px;
+    font-size: 12px;
+    background: #f4f4f4;
+    border-bottom: 1px solid #ddd;
+}
+
+/* Themes show no icon; keep their rows as tall as the rest */
+.homeList td.thumbnail {
+    height: 46px;
+}

@@ -346,6 +346,8 @@ def index():
             'platforms': external_url_for('api.platforms'),
             'categories': external_url_for('api.categories'),
             'content': external_url_for('api.content'),
+            # The web store's home page: the newest content of every type.
+            'latest': external_url_for('api.content', sort='created_at'),
             'news': external_url_for('api.news'),
             'clients': external_url_for('api.clients'),
             'web': external_url_for('store.root'),

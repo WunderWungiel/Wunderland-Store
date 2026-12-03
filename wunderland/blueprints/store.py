@@ -218,7 +218,7 @@ def feed():
 
     SubElement(channel, 'title').text = "Wunderland Store"
     SubElement(channel, 'description').text = "News, content and programs for retro devices."
-    SubElement(channel, 'link').text = helpers.external_url_for('store.root')
+    SubElement(channel, 'link').text = helpers.external_url_for('store.news_list')
     SubElement(channel, 'lastBuildDate').text = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
 
     news_items, total = db.get_news()
@@ -258,6 +258,7 @@ def sitemap():
             SubElement(url, 'lastmod').text = _w3c_datetime(lastmod)
 
     add('store.root')
+    add('store.news_list')
 
     categories = db.get_categories(only_with_content=True)
     # Every item has a category, so a type with no listed category has no visible items,
@@ -311,9 +312,30 @@ def _root():
 @store.route("/home")
 def root():
 
+    # The newest content of every type, newest first; created_at is when an item was published.
+    results, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_content(
+        platforms=[g.platform['id']] if g.platform else None,
+        offset=offset,
+        limit=limit,
+        sort_by='created_at',
+        sort_order='DESC'
+    ))
+
+    if out_of_range:
+        return out_of_range
+
+    # Only the newest post, above the content; the rest are on the news list.
+    news, _ = db.get_news(limit=1)
+
+    return render_template("index.html", results=results, pages=pages, latest_news=news[0] if news else None)
+
+
+@store.route("/news")
+def news_list():
+
     news, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_news(offset=offset, limit=limit))
 
     if out_of_range:
         return out_of_range
 
-    return render_template("index.html", news=news, pages=pages)
+    return render_template("news_list.html", news=news, pages=pages)

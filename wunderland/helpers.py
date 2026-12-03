@@ -48,6 +48,7 @@ def _positive_arg(name):
 CANONICAL_ARGS = {
     'store.content': ('category_id', 'page'),
     'store.root': ('page',),
+    'store.news_list': ('page',),
 }
 
 

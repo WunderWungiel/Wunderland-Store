@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% set news_selected = true %}
+{% set meta_description = "News from Wunderland Store" %}
+
+{% block title %}News • Wunderland Store{% endblock %}
+
+{% block header_navigation %}
+{% include 'includes/navigation.html' %}
+{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for item in news %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}" style="height: 32px;">
+                            <td class="thumbnail" style="width: 0;"></td>
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('store.news', news_id=item['id']) }}">{{ item['title'] }}</a>
+                                </h2>
+                            </td>
+                            <td class="contentRatingPrice"></td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">No news yet</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('store.news_list', page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('store.news_list', page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}
+
+{% block bottom %}
+            <div id="bottom">
+{% include 'includes/search.html' %}
+
+{% include 'includes/bottom_navigation.html' %}
+            </div>
+{% endblock %}

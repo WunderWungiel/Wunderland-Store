@@ -11,16 +11,44 @@
 {% block content %}
             <div id="views">
                 <div class="view">
-                    <table class="contentList" cellspacing="0" width="100%">
-                        {% for item in news %}
-                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}" style="height: 32px;">
-                            <td class="thumbnail" style="width: 0;"></td>
+                    {% if latest_news %}
+                    <div class="contentItem homeNews">
+                        <b>News:</b> <a href="{{ url_for('store.news', news_id=latest_news['id']) }}">{{ latest_news['title'] }}</a>
+                        • <a href="{{ url_for('store.news_list') }}">All news</a>
+                    </div>
+                    {% endif %}
+
+                    <table class="contentList homeList" cellspacing="0" width="100%">
+                        {% for item in results %}
+                        {% set show_icon = item['content_type']['show_icons'] %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail"{% if not show_icon %} style="width: 0;"{% endif %}>
+                                {% if show_icon %}
+                                <img src="{{ url_for('content', filename='icons/' ~ item['icon']) }}" width="46" height="46" alt="{{ item['title'] }}"/>
+                                {% endif %}
+                            </td>
                             <td class="contentType">
                                 <h2 class="title">
-                                    <a href="{{ url_for('store.news', news_id=item['id']) }}">{{ item['title'] }}</a>
+                                    <a href="{{ url_for('store.item', content_id=item['id']) }}">{{ item['title'] }}</a>
                                 </h2>
+                                {{ item['content_type']['name'] }} • {{ item['category']['name'] }}
                             </td>
-                            <td class="contentRatingPrice"></td>
+                            <td class="contentRatingPrice">
+                                <div class="rating">
+                                    {% for i in range(item['rating']) %}
+                                    <img src="{{ url_for('static', filename='img/star_p.png') }}" alt="{{ i+1 }} star"/>
+                                    {% endfor %}
+                                    {% for i in range(item['rating'], 5) %}
+                                    <img src="{{ url_for('static', filename='img/star_g.png') }}" alt="{{ i+1 }} star"/>
+                                    {% endfor %}
+                                </div>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">No content found</h2>
+                            </td>
                         </tr>
                         {% endfor %}
                     </table>
