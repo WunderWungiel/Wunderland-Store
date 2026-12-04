@@ -119,3 +119,4 @@ Later migrations in `db/migrations/` are applied the same way, in order, to a da
 
 - `003_hash_session_tokens.sql` stores web session tokens as SHA-256 hashes. Everyone stays logged in. Apply it before starting the new code, which no longer reads the old column.
 - `004_api_tokens.sql` adds the `api_tokens` table for logins from native clients.
+- `005_ratings_timestamps.sql` records when each rating was made and last changed.

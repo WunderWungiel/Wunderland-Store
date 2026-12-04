@@ -292,6 +292,8 @@ CREATE TABLE public.ratings (
     content_id integer NOT NULL,
     rating smallint NOT NULL,
     user_id integer NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT ratings_rating_check CHECK (((rating >= 1) AND (rating <= 5)))
 );
 
@@ -794,6 +796,13 @@ CREATE INDEX content_platforms_platform_id_idx ON public.content_platforms USING
 
 
 --
+-- Name: ratings_user_id_updated_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ratings_user_id_updated_at_idx ON public.ratings USING btree (user_id, updated_at DESC);
+
+
+--
 -- Name: submission_files_slot_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -819,6 +828,13 @@ CREATE INDEX submissions_user_id_idx ON public.submissions USING btree (user_id)
 --
 
 CREATE TRIGGER update_content_updated_at BEFORE UPDATE ON public.content FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+
+--
+-- Name: ratings update_ratings_updated_at; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER update_ratings_updated_at BEFORE UPDATE ON public.ratings FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
 
 
 --

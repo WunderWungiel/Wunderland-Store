@@ -1104,6 +1104,32 @@ def run_api_token_db_checks(run, ids):
         db.get_api_token_user(kept_token) is None and not db.get_api_tokens(user_id)) or db.get_api_tokens(user_id))
 
 
+def rating_row(content_id, user_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT rating, created_at, updated_at FROM ratings WHERE content_id = %s AND user_id = %s",
+                       (content_id, user_id))
+
+
+def run_rating_timestamp_checks(run, ids):
+    """Ratings keep when they were made and last changed; changing one moves only updated_at."""
+    content_id, user_id = ids['content_id'], ids['user_id']
+    db.rate(3, content_id, user_id)
+    first = rating_row(content_id, user_id)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE ratings SET created_at = created_at - interval '1 day', "
+                        "updated_at = updated_at - interval '1 day' WHERE content_id = %s AND user_id = %s",
+                (content_id, user_id))
+    db.rate(5, content_id, user_id)
+    second = rating_row(content_id, user_id)
+    run.verify("a new rating gets created_at and updated_at", lambda: bool(
+        first and first['created_at'] and first['created_at'] == first['updated_at']) or first)
+    run.verify("changing a rating moves updated_at, not created_at", lambda: bool(
+        second['rating'] == 5 and second['created_at'] == first['created_at'] - timedelta(days=1)
+        and second['updated_at'] > first['updated_at']) or (first, second))
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "DELETE FROM ratings WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1414,6 +1440,7 @@ def run_checks(ids):
             'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': '/profile', 'csrf_token': csrf_token(client)})
 
     run_api_token_db_checks(run, ids)
+    run_rating_timestamp_checks(run, ids)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
