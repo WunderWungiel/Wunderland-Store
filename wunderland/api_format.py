@@ -172,6 +172,18 @@ def user(row):
     }
 
 
+def api_token(row, current_token_id):
+    """A token from db.get_api_tokens(); current marks the one making the request."""
+    return {
+        'id': row['id'],
+        'device_name': row['device_name'],
+        'created_at': iso(row['created_at']),
+        'last_used_at': iso(row['last_used_at']),
+        'expires_at': iso(row['expires_at']),
+        'current': row['id'] == current_token_id,
+    }
+
+
 def news(row):
     """A news item from db.get_news(); body is the HTML the web UI shows."""
     return {

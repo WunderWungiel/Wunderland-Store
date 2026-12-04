@@ -801,3 +801,46 @@ def auth_register():
                         "created; try again later") from None
 
     return envelope({'user': fmt.user(user), 'confirmation_required': True})
+
+
+# The account of the token.
+
+@api.route('/me')
+@token_required
+def me():
+    # Clients call it on launch: it checks the token and pushes its expiry (load_token).
+    return envelope(fmt.user(g.user))
+
+
+@api.route('/me/password', methods=['POST'])
+@token_required
+@cache('no-store')
+def me_password():
+    body = parse_json_body()
+    current_password = body_string(body, 'current_password')
+    new_password = body_string(body, 'new_password')
+    if accounts.password_too_long(new_password):
+        raise invalid_parameter('new_password', accounts.PASSWORD_TOO_LONG)
+    if not db.check_credentials(g.user['email'], current_password):
+        raise api_error(401, 'invalid_credentials', "wrong current password")
+
+    # Logs out every web session and every other token; this one keeps working.
+    revoked = db.change_password(g.user['id'], new_password, current_api_token_id=g.api_token_id)
+    return envelope({'changed': True, 'revoked_sessions': revoked})
+
+
+@api.route('/me/tokens')
+@token_required
+def me_tokens():
+    # The devices the user is logged in on: a handful of rows, so unpaginated.
+    return envelope([fmt.api_token(row, g.api_token_id) for row in db.get_api_tokens(g.user['id'])])
+
+
+@api.route(f'/me/tokens/<{ID}:token_id>', methods=['DELETE'])
+@token_required
+def me_token_delete(token_id):
+    # Another user's token is a 404, like one that doesn't exist. Revoking the current
+    # one is logging out.
+    if not db.revoke_api_token(token_id, g.user['id']):
+        raise not_found("token")
+    return envelope({'revoked': True})

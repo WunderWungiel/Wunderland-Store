@@ -1408,6 +1408,88 @@ def run_api_auth_checks(run):
     return token
 
 
+def run_api_me_checks(run, token):
+    """The account of a token: /me, changing the password and the list of tokens."""
+    user = db.get_api_token_user(token)
+    user_id, token_id = user['id'], user['token_id']
+    private = {'Cache-Control': 'private, no-cache'}
+
+    with app.test_client() as client:
+        run.check(client, 'GET', '/api/v1/me', 401, api=True, contains='"code":"unauthorized"',
+                  headers={'WWW-Authenticate': 'Bearer'})
+        run.check(client, 'GET', '/api/v1/me', 401, api=True, request_headers=bearer('garbage'),
+                  contains='"invalid_token"')
+        run.check(client, 'GET', '/api/v1/me', 200, api=True, request_headers=bearer(token), headers=private,
+                  contains=[f'"id":{user_id}', '"username":"smokeapi1"', f'"email":"{API_EMAIL}"', '"role":"user"',
+                            '"created_at":"20'], lacks=['password', 'token'])
+        # /me on launch keeps a token alive: one last used over an hour ago gets 90 days again.
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE api_tokens SET last_used_at = now() - interval '2 hours', "
+                            "expires_at = now() + interval '1 day' WHERE id = %s", (token_id,))
+        run.check(client, 'GET', '/api/v1/me', 200, api=True, request_headers=bearer(token))
+        run.verify("GET /me pushes the token's expiry", lambda: (
+            api_token_row(token_id)['left'] > timedelta(days=89)) or api_token_row(token_id))
+
+        # A second token and a web session, which a password change revokes with the User-Agent
+        # token of run_api_auth_checks; this token stays.
+        second = api_login(run, client, device_name='Second')
+        web = app.test_client()
+        login(run, web, API_EMAIL, API_PASSWORD)
+        run.check(web, 'GET', '/profile', 200, contains='smokeapi1')
+
+        response = run.check(client, 'GET', '/api/v1/me/tokens', 200, api=True, request_headers=bearer(token),
+                             headers=private)
+        listed = response.get_json()['data'] if response is not None else []
+        run.verify("/me/tokens lists the user's tokens, newest use first, and marks the current one", lambda: (
+            [t['device_name'] for t in listed] == ['Second', 'Nokia N8', 'U' * 64]
+            and [t['current'] for t in listed] == [False, True, False]
+            and all(t['created_at'] and t['last_used_at'] and t['expires_at'] for t in listed)) or listed)
+
+        password = '/api/v1/me/password'
+        run.check(client, 'POST', password, 401, api=True, json_body={'current_password': 'x', 'new_password': 'y'},
+                  contains='"unauthorized"')
+        run.check(client, 'POST', password, 401, api=True, request_headers=bearer(token),
+                  json_body={'current_password': 'wrong', 'new_password': 'smoke-new'},
+                  contains='"code":"invalid_credentials"')
+        for body, parameter in (({'current_password': API_PASSWORD, 'new_password': 'x' * 73}, 'new_password'),
+                                ({'current_password': API_PASSWORD, 'new_password': ''}, 'new_password'),
+                                ({'new_password': 'smoke-new'}, 'current_password')):
+            run.check(client, 'POST', password, 400, api=True, request_headers=bearer(token), json_body=body,
+                      contains=['"invalid_parameter"', f'"parameter":"{parameter}"'])
+        run.verify("a refused password change revokes nothing", lambda: (
+            db.get_api_token_user(second) is not None) or "revoked")
+
+        run.check(client, 'POST', password, 200, api=True, request_headers=bearer(token),
+                  json_body={'current_password': API_PASSWORD, 'new_password': API_PASSWORD + '2'},
+                  contains=['"changed":true', '"revoked_sessions":3'], headers={'Cache-Control': 'no-store'})
+        run.check(client, 'GET', '/api/v1/me', 200, api=True, request_headers=bearer(token))
+        run.check(client, 'GET', '/api/v1/me', 401, api=True, request_headers=bearer(second),
+                  contains='"invalid_token"')
+        run.check(web, 'GET', '/profile', 302, location='/login')
+        run.check(client, 'POST', '/api/v1/auth/token', 401, api=True, contains='"invalid_credentials"',
+                  json_body={'email': API_EMAIL, 'password': API_PASSWORD})
+        third = api_login(run, client, password=API_PASSWORD + '2', device_name='Third')
+
+        # Revoking: someone else's token or an unknown ID is a 404; the current one logs out.
+        third_id = db.get_api_token_user(third)['token_id']
+        other_user_id = db.get_user_by_email(USER_EMAIL)['id']
+        other_token, other = db.create_api_token(other_user_id, 'Not yours')
+        for missing in (other['id'], 999999):
+            run.check(client, 'DELETE', f'/api/v1/me/tokens/{missing}', 404, api=True,
+                      request_headers=bearer(token), contains='"not_found"')
+        run.check(client, 'DELETE', f'/api/v1/me/tokens/{third_id}', 200, api=True, request_headers=bearer(token),
+                  contains='"revoked":true')
+        run.verify("DELETE /me/tokens/{id} revokes only that token", lambda: (
+            db.get_api_token_user(third) is None and db.get_api_token_user(token) is not None
+            and db.get_api_token_user(other_token) is not None) or "wrong token revoked")
+        # Through the method override, as devices that drop DELETE send it.
+        run.check(client, 'POST', f'/api/v1/me/tokens/{token_id}', 200, api=True, contains='"revoked":true',
+                  request_headers={**bearer(token), 'X-HTTP-Method-Override': 'DELETE'})
+        run.check(client, 'GET', '/api/v1/me', 401, api=True, request_headers=bearer(token),
+                  contains='"invalid_token"')
+        db.revoke_api_token(other['id'], other_user_id)
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1721,7 +1803,7 @@ def run_checks(ids):
     run_rating_timestamp_checks(run, ids)
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
-    run_api_auth_checks(run)
+    run_api_me_checks(run, run_api_auth_checks(run))
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
