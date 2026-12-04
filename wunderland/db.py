@@ -456,6 +456,44 @@ def rate(rating, content_id, user_id):
             """, (content_id, rating, user_id))
 
 
+def unrate(content_id, user_id):
+    """Take a user's rating of an item back; nothing happens if there is none."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM ratings WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+
+
+def get_user_rating(content_id, user_id):
+    """A user's rating (1-5) of an item, or None."""
+    with _cursor() as cursor:
+        cursor.execute("SELECT rating FROM ratings WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+        row = cursor.fetchone()
+        return row['rating'] if row else None
+
+
+def get_user_ratings(user_id, offset, limit):
+    """A page of a user's ratings of visible items, last changed first, and their total.
+
+    Returns ([{'rating', 'updated_at', 'item'}], total), item in get_content()'s shape.
+    """
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT ratings.content_id, ratings.rating, ratings.updated_at, COUNT(*) OVER() AS total
+            FROM ratings JOIN content ON content.id = ratings.content_id AND content.visible
+            WHERE ratings.user_id = %s
+            ORDER BY ratings.updated_at DESC, ratings.id DESC
+            LIMIT %s OFFSET %s
+        """, (user_id, limit, offset))
+        rows = cursor.fetchall()
+    if not rows:
+        return [], 0
+
+    items, _ = get_content(content_ids=[row['content_id'] for row in rows])
+    by_id = {item['id']: item for item in items}
+    # An item hidden since the first query is left out of the page.
+    return [{'rating': row['rating'], 'updated_at': row['updated_at'], 'item': by_id[row['content_id']]}
+            for row in rows if row['content_id'] in by_id], rows[0]['total']
+
+
 def increment_counter(content_id):
 
     with pool.connection() as connection:

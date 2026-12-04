@@ -74,15 +74,26 @@ def rating(item):
     }
 
 
-def rating_detail(item, distribution):
+def rating_detail(item, distribution, mine):
     """GET /content/{id}/rating: the rating block plus the number of ratings per star.
 
-    distribution maps star values (1-5) to counts; missing stars count as 0.
+    distribution maps star values (1-5) to counts; missing stars count as 0. mine is
+    the token user's rating, None when anonymous or not rated.
     """
     return {
         'content_id': item['id'],
         **rating(item),
         'distribution': {str(star): distribution.get(star, 0) for star in range(1, 6)},
+        'mine': mine,
+    }
+
+
+def user_rating(row):
+    """A rating from db.get_user_ratings(): the stars, when they were last given, and the item."""
+    return {
+        'rating': row['rating'],
+        'rated_at': iso(row['updated_at']),
+        'content': content_summary(row['item']),
     }
 
 

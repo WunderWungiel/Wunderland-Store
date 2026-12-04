@@ -454,6 +454,11 @@ def index():
             'latest': external_url_for('api.content', sort='created_at'),
             'news': external_url_for('api.news'),
             'clients': external_url_for('api.clients'),
+            # Accounts; me and my_ratings need a token.
+            'token': external_url_for('api.auth_token'),
+            'register': external_url_for('api.auth_register'),
+            'me': external_url_for('api.me'),
+            'my_ratings': external_url_for('api.me_ratings'),
             'web': external_url_for('store.root'),
         },
     })
@@ -553,8 +558,8 @@ def content():
 def content_item(content_id):
     item = get_visible_item(content_id)
     data = fmt.content_detail(item)
-    # As on the web item page; the API has no admins to skip yet. A HEAD isn't a view.
-    if request.method == 'GET':
+    # As on the web item page, admins' views don't count. A HEAD isn't a view.
+    if request.method == 'GET' and not (g.user and g.user['role'] == 'admin'):
         db.increment_counter(content_id)
     return envelope(data)
 
@@ -589,10 +594,38 @@ def content_download(content_id):
     return redirect(get_download_url(item, external=True), 302)
 
 
+def rating_response(content_id):
+    """The rating object of a visible item, with the token user's own rating as mine."""
+    item = get_visible_item(content_id)
+    mine = db.get_user_rating(content_id, g.user['id']) if g.user else None
+    return envelope(fmt.rating_detail(item, db.get_rating_distribution(content_id), mine))
+
+
 @api.route(f'/content/<{ID}:content_id>/rating')
 def content_rating(content_id):
-    item = get_visible_item(content_id)
-    return envelope(fmt.rating_detail(item, db.get_rating_distribution(content_id)))
+    return rating_response(content_id)
+
+
+@api.route(f'/content/<{ID}:content_id>/rating', methods=['PUT'])
+@token_required
+def content_rating_put(content_id):
+    get_visible_item(content_id)
+    value = parse_json_body().get('rating')
+    # bool is an int in Python, and 4.0 or "4" isn't an integer to a client either.
+    if type(value) is not int or not 1 <= value <= 5:
+        raise invalid_parameter('rating', "rating must be an integer from 1 to 5")
+    db.rate(value, content_id, g.user['id'])
+    # The new aggregate too, so the client redraws without another request.
+    return rating_response(content_id)
+
+
+@api.route(f'/content/<{ID}:content_id>/rating', methods=['DELETE'])
+@token_required
+def content_rating_delete(content_id):
+    get_visible_item(content_id)
+    # Taking back a rating that doesn't exist gives the same answer.
+    db.unrate(content_id, g.user['id'])
+    return rating_response(content_id)
 
 
 @api.route('/news')
@@ -827,6 +860,15 @@ def me_password():
     # Logs out every web session and every other token; this one keeps working.
     revoked = db.change_password(g.user['id'], new_password, current_api_token_id=g.api_token_id)
     return envelope({'changed': True, 'revoked_sessions': revoked})
+
+
+@api.route('/me/ratings')
+@token_required
+def me_ratings():
+    # Last changed first; ratings of hidden items are left out and not counted.
+    rows, page, per_page, total = fetch_page(
+        lambda offset, limit: db.get_user_ratings(g.user['id'], offset, limit))
+    return page_envelope([fmt.user_rating(row) for row in rows], page, per_page, total)
 
 
 @api.route('/me/tokens')

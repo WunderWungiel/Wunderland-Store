@@ -1490,6 +1490,117 @@ def run_api_me_checks(run, token):
         db.revoke_api_token(other['id'], other_user_id)
 
 
+def visits(content_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        row = execute(cursor, "SELECT visited FROM content_stats WHERE content_id = %s", (content_id,))
+        return row['visited'] if row else 0
+
+
+def set_visible(content_id, visible):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE content SET visible = %s WHERE id = %s", (visible, content_id))
+
+
+def run_api_rating_checks(run, ids):
+    """Rating through the API, the user's own ratings, admins' views and the links of GET /."""
+    content_id, hidden_id = ids['content_id'], ids['hidden_id']
+    rating = f'/api/v1/content/{content_id}/rating'
+
+    with app.test_client() as client:
+        token = api_login(run, client, password=API_PASSWORD + '2', device_name='Ratings')
+        auth = bearer(token)
+        user_id = db.get_api_token_user(token)['id']
+
+        # Four ratings from the earlier checks: 4, 5, 4 and 4.
+        run.check(client, 'GET', rating, 200, api=True, contains=['"count":4', '"mine":null'],
+                  headers={'Cache-Control': 'no-cache'})
+        run.check(client, 'GET', rating, 200, api=True, request_headers=auth, contains='"mine":null',
+                  headers={'Cache-Control': 'private, no-cache'})
+        run.check(client, 'PUT', rating, 401, api=True, json_body={'rating': 4}, contains='"unauthorized"')
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 4},
+                  contains=['"count":5', '"average":4.2', '"4":4', '"mine":4'])
+        run.check(client, 'GET', rating, 200, api=True, request_headers=auth, contains='"mine":4')
+        run.check(client, 'GET', rating, 200, api=True, contains='"mine":null')
+
+        # Rating again replaces the rating and moves updated_at.
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET updated_at = updated_at - interval '1 day' "
+                            "WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+        before = rating_row(content_id, user_id)
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 2},
+                  contains=['"count":5', '"average":3.8', '"2":1', '"mine":2'])
+        run.verify("rating again moves updated_at", lambda: (
+            rating_row(content_id, user_id)['updated_at'] > before['updated_at']) or rating_row(content_id, user_id))
+
+        for value in ('4', 4.0, True, 0, 6, None, [4]):
+            run.check(client, 'PUT', rating, 400, api=True, request_headers=auth, json_body={'rating': value},
+                      contains=['"invalid_parameter"', '"parameter":"rating"'])
+        run.check(client, 'PUT', rating, 400, api=True, request_headers=auth, data='nope', contains='"bad_request"')
+        for method in ('PUT', 'DELETE', 'GET'):
+            run.check(client, method, f'/api/v1/content/{hidden_id}/rating', 404, api=True, request_headers=auth,
+                      json_body={'rating': 4}, contains='"not_found"')
+        run.check(client, 'PUT', '/api/v1/content/999999/rating', 404, api=True, request_headers=auth,
+                  json_body={'rating': 4})
+
+        # /me/ratings: last changed first; ratings of hidden items are left out and not counted.
+        set_visible(hidden_id, True)
+        run.check(client, 'PUT', f'/api/v1/content/{hidden_id}/rating', 200, api=True, request_headers=auth,
+                  json_body={'rating': 5}, contains='"mine":5')
+        set_visible(hidden_id, False)
+        my_ratings = '/api/v1/me/ratings'
+        run.check(client, 'GET', my_ratings, 401, api=True, contains='"unauthorized"')
+        run.check(client, 'GET', my_ratings, 200, api=True, request_headers=auth, contains=[
+            '"total":1', '"rating":2', '"rated_at":"20', f'"title":"{TITLE}"'], lacks=HIDDEN_TITLE,
+                  headers={'Cache-Control': 'private, no-cache'})
+        set_visible(hidden_id, True)
+        response = run.check(client, 'GET', my_ratings, 200, api=True, request_headers=auth, contains='"total":2')
+        run.verify("/me/ratings lists the last changed rating first", lambda: (
+            [(r['content']['id'], r['rating']) for r in response.get_json()['data']]
+            == [(hidden_id, 5), (content_id, 2)]) or response.get_json())
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 3})
+        run.check(client, 'GET', f'{my_ratings}?per_page=1', 200, api=True, request_headers=auth,
+                  contains=['"total":2', '"total_pages":2', '"rating":3'])
+        run.check(client, 'GET', f'{my_ratings}?per_page=1&page=2', 200, api=True, request_headers=auth,
+                  contains=['"total":2', '"rating":5'])
+        run.check(client, 'GET', f'{my_ratings}?page=3', 200, api=True, request_headers=auth,
+                  contains=['"data":[]', '"total":2'])
+        set_visible(hidden_id, False)
+
+        # Taking a rating back, also one that doesn't exist.
+        for _ in range(2):
+            run.check(client, 'DELETE', rating, 200, api=True, request_headers=auth,
+                      contains=['"count":4', '"average":4.3', '"mine":null'])
+        run.check(client, 'DELETE', rating, 401, api=True, contains='"unauthorized"')
+
+        # The same through POST and X-HTTP-Method-Override, for devices that drop PUT and DELETE.
+        override = lambda method: {**auth, 'X-HTTP-Method-Override': method}  # noqa: E731
+        run.check(client, 'POST', rating, 200, api=True, request_headers=override('PUT'), json_body={'rating': 1},
+                  contains=['"count":5', '"mine":1'])
+        run.check(client, 'POST', rating, 200, api=True, request_headers=override('DELETE'),
+                  contains=['"count":4', '"mine":null'])
+        run.check(client, 'POST', rating, 405, api=True, request_headers=auth, json_body={'rating': 1})
+        run.check(client, 'GET', my_ratings, 200, api=True, request_headers=auth, contains=['"data":[]', '"total":0'])
+        db.unrate(hidden_id, user_id)
+
+        # Admins' views of an item don't count, as on the web; a user's do.
+        admin_token, admin_row = db.create_api_token(ids['admin_id'], 'Admin')
+        item = f'/api/v1/content/{content_id}'
+        before = visits(content_id)
+        run.check(client, 'GET', item, 200, api=True, request_headers=bearer(admin_token))
+        run.verify("an admin's view through the API isn't counted", lambda: (
+            visits(content_id) == before) or (before, visits(content_id)))
+        run.check(client, 'GET', item, 200, api=True, request_headers=auth)
+        run.verify("a user's view through the API is counted", lambda: (
+            visits(content_id) == before + 1) or (before, visits(content_id)))
+        # Hidden items stay hidden from admins over the API.
+        run.check(client, 'GET', f'/api/v1/content/{hidden_id}', 404, api=True, request_headers=bearer(admin_token))
+        db.revoke_api_token(admin_row['id'], ids['admin_id'])
+
+        run.check(client, 'GET', '/api/v1/', 200, api=True, contains=[
+            '/api/v1/auth/token"', '/api/v1/auth/register"', '/api/v1/me"', '/api/v1/me/ratings"'])
+        run.check(client, 'DELETE', '/api/v1/auth/token', 200, api=True, request_headers=auth)
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1804,6 +1915,7 @@ def run_checks(ids):
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
     run_api_me_checks(run, run_api_auth_checks(run))
+    run_api_rating_checks(run, ids)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
