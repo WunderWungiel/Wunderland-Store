@@ -38,6 +38,10 @@ content_dir: "content"
 # Directory for uploads waiting for review. It must not be inside content_dir,
 # which is served to everyone. A relative path is resolved against the repo root.
 submissions_dir: "submissions"
+# Where the files of items taken down are moved, so they can't be downloaded, until
+# an admin restores the item. Not inside content_dir or submissions_dir. A relative
+# path is resolved against the repo root.
+takedown_dir: "takedowns"
 # Uploads. All optional; the values below are the defaults.
 # Largest upload request, in bytes or with a K, M or G suffix (binary units).
 # nginx and the app's temp directory need room for a few uploads this size.

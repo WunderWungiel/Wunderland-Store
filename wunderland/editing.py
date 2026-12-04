@@ -8,9 +8,10 @@ import errno
 import logging
 import os
 import secrets
+import shutil
 
 from . import db, uploads
-from .config import CONTENT_DIR, setting
+from .config import CONTENT_DIR, TAKEDOWN_DIR, setting
 
 logger = logging.getLogger(__name__)
 
@@ -107,7 +108,12 @@ def _remove(path):
 
 
 def missing_files(row):
-    """What a content row names that isn't on disk, as labels ("file", "icon", "screenshot 2"...)."""
+    """What a content row names that isn't on disk, as labels ("file", "icon", "screenshot 2"...).
+
+    Nothing for an item taken down: its files are meant to be away, in TAKEDOWN_DIR.
+    """
+    if row.get('taken_down_at'):
+        return []
     missing = []
     for label, directory, name in (('file', 'files', row['file']), ('extra file', 'files', row['addon_file']),
                                    ('icon', 'icons', row['icon'])):
@@ -222,15 +228,23 @@ def _transaction(content_id, directory, names, work):
     one of names. undo holds callables that reverse disk changes if anything fails before the commit;
     after holds the ones that run once it's committed (deleting old files). Returns work's result,
     {field: message} for a FileError (everything undone), or None when the item is gone.
+    An item taken down is refused: its files are in TAKEDOWN_DIR until it is restored.
     """
-    undo, after = [], []
     # Every item without an icon uses the default; it's never renamed or replaced, so needs no lock.
     names = [name for name in names if name and name != DEFAULT_ICON]
+    return _locked(content_id, lambda cursor: db.lock_rows_using(cursor, content_id, directory, names), work)
+
+
+def _locked(content_id, lock, work, taken_down_ok=False):
+    """_transaction with lock(cursor) choosing the rows to lock."""
+    undo, after = [], []
     try:
         with db.pool.connection() as connection, connection.cursor() as cursor:
-            rows = db.lock_rows_using(cursor, content_id, directory, names)
+            rows = lock(cursor)
             if rows is None:
                 return None
+            if rows[content_id]['taken_down_at'] and not taken_down_ok:
+                raise FileError("This item is taken down: restore it before changing its files.", 'takedown')
             result = work(cursor, rows, undo, after)
     except BaseException as error:
         for action in reversed(undo):
@@ -689,3 +703,194 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
 
     result = _transaction(content_id, 'screenshots', [seen[0], typed], work)
     return result if result is None or isinstance(result, tuple) else (result, None, [])
+
+
+# Takedowns: an item taken down is hidden and can't be shown, and the files only it uses move to
+# TAKEDOWN_DIR/<id>/<directory>/<name>, out of the content endpoint's reach, until it is restored.
+
+TAKEDOWN_DIRECTORIES = ('files', 'icons', 'screenshots')
+
+
+def takedown_path(content_id, directory, name):
+    return os.path.join(TAKEDOWN_DIR, str(content_id), directory, name)
+
+
+def item_files(row):
+    """(directory, name, name in the row) of every file an item names, the default icon left out.
+
+    The name in the row is what other items share: the file name, or for screenshots the prefix.
+    """
+    found = []
+    for directory, name in (('files', row['file']), ('files', row['addon_file']),
+                            ('icons', current_name('icon', row))):
+        if name and (directory, name, name) not in found:
+            found.append((directory, name, name))
+    prefix = row['screenshot_prefix']
+    if prefix:
+        found += [('screenshots', screenshot_name(prefix, number), prefix)
+                  for number in range(1, (row['screenshot_count'] or 0) + 1)]
+    return found
+
+
+def _sharing_names(row):
+    return {'files': [row['file'], row['addon_file']], 'icons': [current_name('icon', row)],
+            'screenshots': [row['screenshot_prefix']]}
+
+
+def _seen_names(row):
+    return tuple(row[column] for column in db.CONTENT_NAME_COLUMNS)
+
+
+def _copy_new(source, destination):
+    """Put a copy of source at destination, which must not exist yet: a hard link where the two are on one
+    filesystem, else a copy written beside destination first, so it never holds part of a file."""
+    os.makedirs(os.path.dirname(destination), exist_ok=True)
+    if os.path.lexists(destination):
+        raise FileExistsError(destination)
+    try:
+        os.link(source, destination)
+        return
+    except OSError as error:
+        if error.errno not in (errno.EXDEV, errno.EPERM, errno.EMLINK, errno.ENOTSUP):
+            raise
+    temp = os.path.join(os.path.dirname(destination), f".{os.path.basename(destination)}.{secrets.token_hex(8)}.tmp")
+    try:
+        shutil.copyfile(source, temp)
+        if os.path.lexists(destination):
+            raise FileExistsError(destination)
+        os.replace(temp, destination)
+    finally:
+        _remove(temp)
+
+
+def takedown_plan(row):
+    """What taking an item down would do: (move, keep, missing) as lists of labels such as 'files/a.sis'.
+
+    keep holds the files other items (not taken down) still use, with their titles: they stay.
+    """
+    move, keep, missing = [], [], []
+    for directory, name, shared in item_files(row):
+        label = f"{directory}/{name}"
+        users = [user for user in db.rows_using(directory, shared, exclude_id=row['id'])
+                 if not user['taken_down_at']]
+        if users:
+            keep.append(f"{label} (used by {', '.join(user['title'] for user in users)})")
+        elif os.path.isfile(content_path(directory, name)):
+            move.append(label)
+        else:
+            missing.append(label)
+    return move, keep, missing
+
+
+def taken_down_files(content_id):
+    """The labels ('files/a.sis'...) of the files an item taken down has in TAKEDOWN_DIR."""
+    found = []
+    for directory in TAKEDOWN_DIRECTORIES:
+        try:
+            names = sorted(os.listdir(os.path.join(TAKEDOWN_DIR, str(content_id), directory)))
+        except FileNotFoundError:
+            continue
+        found += [f"{directory}/{name}" for name in names if not name.startswith('.')]
+    return found
+
+
+def take_down(content_id, reason, admin_id):
+    """Take an item down: hide it, record reason, and move the files no other item uses to TAKEDOWN_DIR.
+
+    Files that items not taken down still use stay where they are, and the message names them, so the
+    admin can take those down too. The originals are deleted after the commit. Returns (errors, message,
+    warnings), or None when the item is gone.
+    """
+    field = 'takedown_reason'
+    reason = (reason or '').strip()
+    if not reason:
+        return {field: "Give the reason; it's kept in the history and sent to the uploader."}, None, []
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        return None
+    seen = _seen_names(item)
+    warnings = []
+
+    def work(cursor, rows, undo, after):
+        row = rows[content_id]
+        if _seen_names(row) != seen:
+            raise FileError("The item changed meanwhile; check it and try again.", field)
+        if row['taken_down_at']:
+            raise FileError("It's already taken down.", 'takedown')
+        moved, kept, missing = [], [], []
+        for directory, name, shared in item_files(row):
+            label = f"{directory}/{name}"
+            users = [user for user in users_of(rows, directory, shared, content_id) if not user['taken_down_at']]
+            if users:
+                kept.append(label)
+                warnings.append(f"{label} stays: {', '.join(user['title'] for user in users)} still use it. "
+                                "Take those down too if it infringes.")
+                continue
+            source = content_path(directory, name)
+            if not os.path.isfile(source):
+                missing.append(label)
+                continue
+            destination = takedown_path(content_id, directory, name)
+            try:
+                _copy_new(source, destination)
+            except FileExistsError:
+                raise FileError(f"{destination} is in the way: an earlier takedown left it there. Move it "
+                                "away and try again.", field) from None
+            undo.append(lambda destination=destination: _remove(destination))
+            after.append(lambda source=source: _remove(source))
+            moved.append(label)
+        db.set_taken_down(cursor, content_id, reason)
+        db.log(cursor, admin_id, 'takedown', content_id=content_id,
+               changes={'reason': reason, 'moved': moved, 'kept': kept, 'missing': missing})
+        return moved
+
+    def lock(cursor):
+        return db.lock_rows_sharing(cursor, content_id, _sharing_names(item))
+
+    result = _locked(content_id, lock, work, taken_down_ok=True)
+    if result is None or isinstance(result, dict):
+        return result if result is None else (result, None, [])
+    still_there = [label for label in result if os.path.lexists(content_path(*label.split('/', 1)))]
+    if still_there:
+        warnings.append(f"Couldn't delete {', '.join(still_there)} from the content directory (see the log): "
+                        "they can still be downloaded until you delete them.")
+    return {}, f"Taken down; {len(result)} file{'' if len(result) == 1 else 's'} moved out of the store.", warnings
+
+
+def restore(content_id, admin_id):
+    """Undo a takedown: move the item's files back from TAKEDOWN_DIR. The item stays hidden until shown.
+
+    Refused, with nothing changed, when a file of the same name is in the content directory.
+    Returns (errors, message), or None when the item is gone.
+    """
+    field = 'takedown'
+    item = db.get_item(content_id, include_hidden=True)
+    if not item:
+        return None
+
+    def work(cursor, rows, undo, after):
+        if not rows[content_id]['taken_down_at']:
+            raise FileError("It isn't taken down.", field)
+        restored = []
+        for label in taken_down_files(content_id):
+            directory, name = label.split('/', 1)
+            destination = content_path(directory, name)
+            try:
+                _copy_new(takedown_path(content_id, directory, name), destination)
+            except FileExistsError:
+                raise FileError(f"{label} is already in the content directory; move it away first.", field) from None
+            undo.append(lambda destination=destination: _remove(destination))
+            restored.append(label)
+        db.set_taken_down(cursor, content_id, None)
+        db.log(cursor, admin_id, 'restore', content_id=content_id, changes={'restored': restored})
+        after.append(lambda: shutil.rmtree(os.path.join(TAKEDOWN_DIR, str(content_id)), ignore_errors=True))
+        return restored
+
+    def lock(cursor):
+        return db.lock_rows_sharing(cursor, content_id, _sharing_names(item))
+
+    result = _locked(content_id, lock, work, taken_down_ok=True)
+    if result is None or isinstance(result, dict):
+        return result if result is None else (result, None)
+    return {}, (f"Restored, with {len(result)} file{'' if len(result) == 1 else 's'}. "
+                "It's still hidden: show it when it's ready.")

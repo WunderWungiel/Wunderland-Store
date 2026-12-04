@@ -1,9 +1,9 @@
-"""Emails to submitters when their submission is reviewed (notify_submitters in the config)."""
+"""Emails to submitters when their submission is reviewed (notify_submitters in the config), or taken down."""
 from flask import current_app
 from markupsafe import escape
 
 from . import db, mail
-from .config import setting
+from .config import LEGAL, setting
 from .helpers import external_url_for
 
 
@@ -46,3 +46,25 @@ def submission_reviewed(submission_id):
         mail.send_email(subject, text, html, submission['submitter_email'])
     except Exception:
         current_app.logger.exception("Failed to send the review email for submission %s", submission_id)
+
+
+def item_taken_down(content_id, title, reason, admin_id):
+    """Tell the uploaders of an item that it was taken down, and why. Returns how many were told.
+
+    Unlike the review e-mails, it doesn't depend on notify_submitters: people are owed the reason when
+    their content is removed (the admin may still choose not to send it). Not to the admin who took it
+    down. A failure is logged, never raised: the takedown stands.
+    """
+    lines = [f"Your upload \"{title}\" was removed from Wunderland Store. The reason:", "", reason, "",
+             f"If you think this is a mistake, or you have the right to share it, write to {LEGAL['email']} "
+             "and explain why. How this works:", external_url_for('store.copyright')]
+    text = "\n".join(lines)
+    html = "<br>".join(str(escape(line)).replace("\n", "<br>") for line in lines)
+    sent = 0
+    for email in db.get_uploader_emails(content_id, exclude_user_id=admin_id):
+        try:
+            mail.send_email(f"{title} was removed from Wunderland Store", text, html, email)
+            sent += 1
+        except Exception:
+            current_app.logger.exception("Failed to send the takedown email for item %s", content_id)
+    return sent

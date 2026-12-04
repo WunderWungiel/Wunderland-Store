@@ -307,6 +307,8 @@ def run_submission_checks(run, ids):
     """The upload form and the user's submission pages, with staging in a temp directory."""
     from wunderland import app as app_module, uploads
     with tempfile.TemporaryDirectory() as staging, tempfile.TemporaryDirectory() as content, \
+            tempfile.TemporaryDirectory() as takedowns, \
+            mock.patch.object(editing, 'TAKEDOWN_DIR', takedowns), \
             mock.patch.object(uploads, 'SUBMISSIONS_DIR', staging), \
             mock.patch.object(uploads, 'CONTENT_DIR', content), \
             mock.patch.object(app_module, 'CONTENT_DIR', content), \
@@ -998,6 +1000,71 @@ def _run_screenshot_checks(run, ids, admin, content_id, content, link_only):
         or (item(link_only)['screenshot_count'], item(content_id)['screenshot_count'], content_log_rows(link_only)))
     run.verify('no temp files are left in the content directory', lambda: not no_temp_files(content)
                or no_temp_files(content))
+    _run_takedown_checks(run, admin, content_id, content, link_only)
+
+
+def _run_takedown_checks(run, admin, content_id, content, link_only):
+    """Take an item down and restore it: its own files leave the content directory, shared ones stay."""
+    from wunderland import mail
+    edit = f'/admin/content/{content_id}'
+    item = db.get_item(content_id, include_hidden=True)
+    main = item['file']
+    shots = [f"screenshots/{name}" for name in item['screenshots']]
+    in_content = os.path.join(content, 'files', main)
+    quarantined = os.path.join(editing.TAKEDOWN_DIR, str(content_id), 'files', main)
+
+    def post(status, contains=None, target=content_id, **fields):
+        return run.check(admin, 'POST', f'/admin/content/{target}/takedown', status, contains=contains,
+                         data={'csrf_token': csrf_token(admin), **fields})
+
+    run.check(admin, 'GET', edit, 200, contains=[
+        '4. Takedown', f'files/{main}', 'Smoke Link Only', 'E-mail the reason to the uploader (1)'])
+    post(400, contains='Give the reason', takedown_reason='  ')
+    with mock.patch.object(mail, 'send_email') as send:
+        post(302, takedown_reason='Claimed by Smoke Rights Ltd', notify='1')
+    run.verify('a takedown moves its own files out, keeps shared ones, hides it and mails the uploader', lambda: (
+        not os.path.exists(in_content) and read(quarantined) and db.get_item(content_id) is None
+        and db.get_item(content_id, include_hidden=True)['takedown_reason'] == 'Claimed by Smoke Rights Ltd'
+        and all(os.path.exists(os.path.join(content, shot)) for shot in shots)
+        and send.call_count == 1 and send.call_args.args[3] == USER_EMAIL
+        and 'Claimed by Smoke Rights Ltd' in send.call_args.args[1]
+        and content_log_rows(content_id)[-1][0] == 'takedown')
+        or (os.path.exists(in_content), send.call_args_list, content_log_rows(content_id)[-1]))
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', f'/item/{content_id}', 404)
+        run.check(anonymous, 'GET', f'/static/content/files/{main}', 404)
+    run.check(admin, 'GET', f'/item/{content_id}', 200, contains='Taken down: only admins')
+    run.check(admin, 'GET', edit, 200, contains=['Taken down on', 'Claimed by Smoke Rights Ltd', f'files/{main}',
+                                                 'value="Restore"', 'Moved out: files/'], lacks='Show in the store')
+    run.check(admin, 'GET', '/admin/content', 200, contains='<b>taken down</b>')
+    post(400, contains='already taken down', takedown_reason='Again')
+
+    # Nothing shows it or changes its files until it's restored.
+    run.check(admin, 'POST', f'{edit}/visibility', 302, data={'csrf_token': csrf_token(admin), 'visible': '1'})
+    run.check(admin, 'POST', f'{edit}/files', 400, contains='restore it before changing its files',
+              data={'csrf_token': csrf_token(admin), 'slot': 'file', 'file_name': 'Smoke-Other.sisx'})
+    run.verify('a taken-down item stays hidden and keeps its files', lambda: (
+        db.get_item(content_id) is None and db.get_item(content_id, include_hidden=True)['file'] == main)
+        or db.get_item(content_id, include_hidden=True))
+
+    # A file in the way stops the restore, with nothing changed; then it goes through.
+    with open(in_content, 'xb') as blocker:
+        blocker.write(b'in the way')
+    post(400, contains='already in the content directory', action='restore')
+    os.remove(in_content)
+    run.verify('a refused restore leaves it taken down', lambda: (
+        db.get_item(content_id, include_hidden=True)['taken_down_at'] is not None and os.path.exists(quarantined))
+        or 'restored')
+    post(302, action='restore')
+    run.verify('a restore brings the files back and leaves the item hidden', lambda: (
+        read(in_content) and not os.path.exists(os.path.join(editing.TAKEDOWN_DIR, str(content_id)))
+        and db.get_item(content_id) is None
+        and db.get_item(content_id, include_hidden=True)['taken_down_at'] is None
+        and content_log_rows(content_id)[-1][0] == 'restore' and not no_temp_files(content))
+        or (os.path.exists(in_content), content_log_rows(content_id)[-1]))
+    run.check(admin, 'POST', f'{edit}/visibility', 302, data={'csrf_token': csrf_token(admin), 'visible': '1'})
+    with app.test_client() as anonymous:
+        run.check(anonymous, 'GET', f'/static/content/files/{main}', 200)
 
 
 def log_rows(submission_id):

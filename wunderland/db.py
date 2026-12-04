@@ -336,8 +336,8 @@ def update_content(content_id, values, platforms=None, cursor=None):
 
 # Name columns, by the slots that share them: a file name can be a main file and an extra file.
 NAME_COLUMNS = {'files': ('file', 'addon_file'), 'icons': ('icon',), 'screenshots': ('screenshot_prefix',)}
-_NAME_SELECT = ("SELECT id, title, visible, file, addon_file, icon, latest_url, screenshot_prefix, screenshot_count "
-                "FROM content")
+_NAME_SELECT = ("SELECT id, title, visible, taken_down_at, file, addon_file, icon, latest_url, screenshot_prefix, "
+                "screenshot_count FROM content")
 
 
 def _name_condition(directory, names):
@@ -346,12 +346,13 @@ def _name_condition(directory, names):
 
 
 def rows_using(directory, name, exclude_id=None, cursor=None):
-    """id and title of the items whose name columns for directory ('files', 'icons', 'screenshots') hold name.
+    """id, title and taken_down_at of the items whose name columns for directory ('files', 'icons',
+    'screenshots') hold name.
 
     For 'screenshots' the name is a screenshot prefix.
     """
     condition, params = _name_condition(directory, [name])
-    query = f"SELECT id, title FROM content WHERE ({condition})"
+    query = f"SELECT id, title, taken_down_at FROM content WHERE ({condition})"
     if exclude_id is not None:
         query += " AND id <> %s"
         params.append(exclude_id)
@@ -368,6 +369,30 @@ def lock_rows_using(cursor, content_id, directory, names):
     cursor.execute(f"{_NAME_SELECT} WHERE id = %s OR {condition} ORDER BY id FOR UPDATE", [content_id, *params])
     rows = {row['id']: row for row in cursor.fetchall()}
     return rows if content_id in rows else None
+
+
+def lock_rows_sharing(cursor, content_id, names):
+    """lock_rows_using() across directories: names is {directory: [name, ...]}."""
+    conditions, params = ["id = %s"], [content_id]
+    for directory, values in names.items():
+        values = [value for value in values if value]
+        if values:
+            condition, extra = _name_condition(directory, values)
+            conditions.append(condition)
+            params += extra
+    cursor.execute(f"{_NAME_SELECT} WHERE {' OR '.join(conditions)} ORDER BY id FOR UPDATE", params)
+    rows = {row['id']: row for row in cursor.fetchall()}
+    return rows if content_id in rows else None
+
+
+def set_taken_down(cursor, content_id, reason):
+    """Mark an item taken down with reason, and hide it; reason None restores it (still hidden)."""
+    if reason is None:
+        cursor.execute("UPDATE content SET taken_down_at = NULL, takedown_reason = NULL WHERE id = %s",
+                       (content_id,))
+    else:
+        cursor.execute("UPDATE content SET visible = FALSE, taken_down_at = now(), takedown_reason = %s "
+                       "WHERE id = %s", (reason, content_id))
 
 
 CONTENT_NAME_COLUMNS = ('file', 'addon_file', 'icon', 'screenshot_prefix', 'screenshot_count')
@@ -407,7 +432,8 @@ def get_content_names():
     """id, title and the file name columns of every item, hidden ones too: for the missing-files check."""
     with pool.connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT id, title, file, addon_file, icon, screenshot_prefix, screenshot_count FROM content")
+            cursor.execute("SELECT id, title, file, addon_file, icon, screenshot_prefix, screenshot_count, "
+                           "taken_down_at FROM content")
             return cursor.fetchall()
 
 
@@ -421,6 +447,18 @@ def get_submissions_for_content(content_id):
                 WHERE submissions.content_id = %s ORDER BY submissions.id
             """, (content_id,))
             return cursor.fetchall()
+
+
+def get_uploader_emails(content_id, exclude_user_id=None):
+    """The e-mail addresses of the users whose approved submissions an item came from."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT DISTINCT users.email FROM submissions JOIN users ON users.id = submissions.user_id
+            WHERE submissions.content_id = %s AND submissions.status = 'approved'
+              AND users.id IS DISTINCT FROM %s
+            ORDER BY users.email
+        """, (content_id, exclude_user_id))
+        return [row['email'] for row in cursor.fetchall()]
 
 
 def get_rating_distribution(content_id):
@@ -1280,6 +1318,7 @@ def get_expired_submissions(days):
 
 LOG_ACTIONS = (
     'approve', 'reject', 'reopen', 'show', 'hide', 'edit', 'replace', 'rename', 'repoint', 'remove', 'screenshots',
+    'takedown', 'restore',
 )
 
 

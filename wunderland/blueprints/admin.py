@@ -51,6 +51,7 @@ ACTION_LABELS = {
     'approve': "Approved", 'reject': "Rejected", 'reopen': "Reopened", 'show': "Shown in the store",
     'hide': "Hidden", 'edit': "Edited", 'replace': "File replaced", 'rename': "File renamed",
     'repoint': "File name changed", 'remove': "File removed", 'screenshots': "Screenshots changed",
+    'takedown': "Taken down", 'restore': "Restored after a takedown",
 }
 
 
@@ -78,6 +79,12 @@ def describe_changes(action, changes):
         return [] if changes.get('visible', True) else ["hidden at first"]
     if action == 'reject':
         return [f"Reason: {_shorten(changes.get('reason'), 200)}"]
+    if action == 'takedown':
+        lines = [f"Reason: {_shorten(changes.get('reason'), 200)}"]
+        for key, label in (('moved', "Moved out"), ('kept', "Kept, used by other items"), ('missing', "Missing")):
+            if changes.get(key):
+                lines.append(f"{label}: {_change_value(changes[key])}")
+        return lines
     lines = []
     for key, value in changes.items():
         if isinstance(value, list) and len(value) == 2:
@@ -366,6 +373,10 @@ def show(submission_id):
     submission = get_submission_or_404(submission_id)
     if submission['status'] != 'approved' or not submission['content_id']:
         abort(404)
+    item = db.get_item(submission['content_id'], include_hidden=True)
+    if item and item['taken_down_at']:
+        flash("It's taken down: restore it on its edit page first.", "danger")
+        return redirect(url_for('.edit', content_id=item['id'], _anchor='takedown'))
     was_hidden = db.get_item(submission['content_id']) is None
     with db.pool.connection() as connection, connection.cursor() as cursor:
         db.set_content_visible(submission['content_id'], True, cursor=cursor)
@@ -475,6 +486,9 @@ def render_edit(item, errors=None, status=200):
         missing=missing,
         version_warning=uploads.version_warning(item['version']),
         submissions=db.get_submissions_for_content(item['id']),
+        takedown_plan=None if item['taken_down_at'] else editing.takedown_plan(item),
+        taken_down_files=editing.taken_down_files(item['id']) if item['taken_down_at'] else [],
+        uploaders=db.get_uploader_emails(item['id']),
         history=history(content_id=item['id']),
         categories=db.get_categories(),
         platforms=db.get_platforms(),
@@ -515,6 +529,9 @@ def edit_metadata(content_id):
 @admin_required
 def visibility(content_id):
     visible = request.form.get('visible') == '1'
+    if visible and get_content_or_404(content_id)['taken_down_at']:
+        flash("It's taken down: restore it first.", "danger")
+        return back_to_content(content_id, 'takedown')
     changed = editing.set_visible(content_id, visible, g.user['id'])
     if changed is None:
         abort(404)
@@ -582,3 +599,30 @@ def edit_screenshots(content_id):
 def edit_screenshot(content_id, number, action):
     return screenshot_result(content_id, editing.save_screenshots(
         content_id, action, request.form, request.files, g.user['id'], number=number))
+
+
+@admin.route("/content/<int:content_id>/takedown", methods=['POST'])
+@admin_required
+def takedown(content_id):
+    """Take an item down (a copyright notice, say), or restore one taken down."""
+    item = get_content_or_404(content_id)
+    if request.form.get('action') == 'restore':
+        result = editing.restore(content_id, g.user['id'])
+        if result is None:
+            abort(404)
+        (errors, message), warnings = result, []
+    else:
+        reason = request.form.get('takedown_reason')
+        result = editing.take_down(content_id, reason, g.user['id'])
+        if result is None:
+            abort(404)
+        errors, message, warnings = result
+        if not errors and request.form.get('notify'):
+            sent = notify.item_taken_down(content_id, item['title'], reason.strip(), g.user['id'])
+            message += f" E-mailed {sent} uploader{'' if sent == 1 else 's'}." if sent else " No e-mail was sent."
+    if errors:
+        flash("Nothing was changed; see below.", "danger")
+        return render_edit(get_content_or_404(content_id), errors, 400)
+    flash_messages([], warnings)
+    flash(message, "success")
+    return back_to_content(content_id, 'takedown')

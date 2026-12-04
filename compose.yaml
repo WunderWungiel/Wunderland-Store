@@ -15,6 +15,7 @@ services:
       - ./config.yaml:/srv/config.yaml:ro
       - ./content:/srv/content
       - ./submissions:/srv/submissions
+      - ./takedowns:/srv/takedowns
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8000/healthz"]
       interval: 30s

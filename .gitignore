@@ -237,5 +237,8 @@ __marimo__/
 # Uploads waiting for review
 /submissions/
 
+# Files of items taken down
+/takedowns/
+
 # Local PostgreSQL configuration
 /postgres-config

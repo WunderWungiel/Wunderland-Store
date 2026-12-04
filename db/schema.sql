@@ -172,7 +172,10 @@ CREATE TABLE public.content (
     uid text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT content_file_or_latest_url CHECK (((file IS NOT NULL) OR (latest_url IS NOT NULL)))
+    taken_down_at timestamp with time zone,
+    takedown_reason text,
+    CONSTRAINT content_file_or_latest_url CHECK (((file IS NOT NULL) OR (latest_url IS NOT NULL))),
+    CONSTRAINT content_taken_down_hidden CHECK (((taken_down_at IS NULL) OR (NOT visible)))
 );
 
 

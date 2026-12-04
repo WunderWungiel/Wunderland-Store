@@ -7,8 +7,8 @@ A revival project of the Nokia/Ovi Store. It's a web store for apps, games and t
 ```sh
 cp .env.example .env
 cp config.yaml.example config.yaml
-mkdir -p submissions
-sudo chown -R 1000:1000 content submissions
+mkdir -p submissions takedowns
+sudo chown -R 1000:1000 content submissions takedowns
 docker compose up -d --build
 ```
 
@@ -16,7 +16,7 @@ Before the first start:
 
 - In `.env`, set a real `POSTGRES_PASSWORD`. The other values have working defaults, and each one is explained in the file.
 - In `config.yaml`, set `secret_key` to a long random string and `base_url` to the store's public address. Fill in `legal` (see [Legal pages](#legal-pages)); the store won't start without it. Fill in `email` if you want registration emails to go out. The database settings live only in `.env`.
-- The app runs as UID 1000, and `content/` (published files, icons, screenshots and news) and `submissions/` (uploads waiting for review) must be writable by that user. Create `submissions/` before the first start, or Docker creates it owned by root. To use another UID, set `APP_UID` and `APP_GID` in `.env`.
+- The app runs as UID 1000, and `content/` (published files, icons, screenshots and news), `submissions/` (uploads waiting for review) and `takedowns/` (files of items taken down) must be writable by that user. Create `submissions/` and `takedowns/` before the first start, or Docker creates them owned by root. To use another UID, set `APP_UID` and `APP_GID` in `.env`.
 
 The store then listens on `127.0.0.1:8080`, which you can change with `BIND_ADDRESS` and `PORT`. It's meant to sit behind your own reverse proxy (with HTTPS). On the first start, Postgres creates the database from `db/schema.sql`.
 
@@ -71,6 +71,14 @@ Every change, and every review decision, is logged in the `admin_log` table and 
 Every footer links to `/terms`, `/privacy` and `/copyright` (`wunderland/templates/legal/`), and every item page has a **Report this item** link that starts an e-mail. They print the `legal` section of `config.yaml`: `operator` (who runs the store), `email` (where notices and requests go), `country` (whose law governs the terms) and, optionally, `address`. The section is required; a `config.yaml` from before it was added needs it filled in before the next start.
 
 The texts describe what the store does, in plain words without technical detail. When you change what the store keeps, change the pages too, and the `updated` date in `legal/_page.html`. They are a starting point, not legal advice.
+
+## Takedowns
+
+When a rights holder asks for something to be removed (see `/copyright`), an admin uses **Takedown** at the bottom of the item's edit page. It needs a reason, which goes into the History and, unless unticked, to the uploader by e-mail (whatever `notify_submitters` says). The item is hidden and can't be shown again, and every file that only it uses moves from `content/` to `takedowns/<item id>/`, so direct links to them stop working too. Files that other items still use stay, and the page names those items so you can take them down as well. While an item is taken down its files and screenshots can't be changed.
+
+**Restore** (after a counter-notice, or a mistake) moves the files back; the item stays hidden until you show it. It's refused while a file of the same name is in `content/`.
+
+`takedown_dir` in `config.yaml` moves the directory; it must be outside `content_dir` and `submissions_dir`. In Docker it's mounted as its own volume, so files are copied across rather than linked. A database created before this needs `db/migrations/006_takedowns.sql` (the command is in its header), and an existing Docker checkout needs `mkdir takedowns && sudo chown 1000:1000 takedowns` before the next start.
 
 ## Search engines
 

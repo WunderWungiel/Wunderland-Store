@@ -164,6 +164,10 @@ def _validate(data):
     if submissions_dir is not None and not (_is_str(submissions_dir) and submissions_dir.strip()):
         problems.append(f"submissions_dir must be a non-empty string, got {submissions_dir!r}")
 
+    takedown_dir = data.get('takedown_dir')
+    if takedown_dir is not None and not (_is_str(takedown_dir) and takedown_dir.strip()):
+        problems.append(f"takedown_dir must be a non-empty string, got {takedown_dir!r}")
+
     for key, (check, expected, _) in OPTIONAL_KEYS.items():
         value = data.get(key)
         if value is not None and not check(value):
@@ -240,3 +244,10 @@ MAX_UPLOAD_SIZE = parse_size(setting('max_upload_size'))
 ALLOWED_FILE_EXTENSIONS = frozenset(extension.lower() for extension in setting('allowed_file_extensions'))
 if os.path.commonpath([SUBMISSIONS_DIR, CONTENT_DIR]) == CONTENT_DIR:
     raise ValueError(f"submissions_dir in {path} must not be inside content_dir, which is served to everyone")
+
+# Files of items taken down, out of reach of the content endpoint until they're restored. Not
+# under CONTENT_DIR, which is served, nor SUBMISSIONS_DIR, which flask clean sweeps.
+TAKEDOWN_DIR = os.path.normpath(os.path.join(ROOT_DIR, config.get('takedown_dir') or 'takedowns'))
+for _other, _key in ((CONTENT_DIR, 'content_dir'), (SUBMISSIONS_DIR, 'submissions_dir')):
+    if os.path.commonpath([TAKEDOWN_DIR, _other]) in (TAKEDOWN_DIR, _other):
+        raise ValueError(f"takedown_dir in {path} must not be inside {_key}, nor contain it")

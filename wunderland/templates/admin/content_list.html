@@ -45,7 +45,7 @@
                                     <a href="{{ url_for('admin.edit', content_id=item['id']) }}">{{ item['title'] }}</a>
                                 </h2>
                                 #{{ item['id'] }} · {{ item['content_type']['name'] }} / {{ item['category']['name'] }} · {{ item['version'] }}
-                                {% if not item['visible'] %} · <b>hidden</b>{% endif %}
+                                {% if item['taken_down_at'] %} · <b>taken down</b>{% elif not item['visible'] %} · <b>hidden</b>{% endif %}
                                 {% if item['missing'] %}<br/><span class="taken">Missing: {{ item['missing'] | join(', ') }}</span>{% endif %}
                             </td>
                         </tr>

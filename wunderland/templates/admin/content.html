@@ -13,7 +13,7 @@
                         <h1>Edit: {{ item['title'] }}</h1>
                         <table class="details">
                             <tr><th>Item</th><td><a href="{{ url_for('store.item', content_id=item['id']) }}">#{{ item['id'] }} in the store</a>
-                                · {% if item['visible'] %}visible{% else %}<b>hidden</b>: only admins can see it{% endif %}</td></tr>
+                                · {% if item['taken_down_at'] %}<b>taken down</b> on {{ item['taken_down_at'].strftime('%Y-%m-%d') }}: <a href="#takedown">see below</a>{% elif item['visible'] %}visible{% else %}<b>hidden</b>: only admins can see it{% endif %}</td></tr>
                             <tr><th>Updated</th><td>{{ item['updated_at'].strftime('%Y-%m-%d %H:%M') }} (added {{ item['created_at'].strftime('%Y-%m-%d') }})</td></tr>
                             <tr><th>Submissions</th><td>
                                 {% for submission in submissions %}<a href="{{ url_for('admin.review', submission_id=submission['id']) }}">#{{ submission['id'] }}</a> by {{ submission['username'] or 'a deleted user' }}, {{ submission['created_at'].strftime('%Y-%m-%d') }}{{ '; ' if not loop.last }}{% else %}None: added before submissions existed{% endfor %}</td></tr>
@@ -29,6 +29,7 @@
                                 <br/><input type="submit" class="Btn" value="Save metadata"/>
                             </fieldset>
                         </form>
+                        {% if not item['taken_down_at'] %}
                         <form action="{{ url_for('admin.visibility', content_id=item['id']) }}" method="post" class="inline">
                             {{ csrf() }}
                             {% if item['visible'] %}
@@ -39,8 +40,12 @@
                             <input type="submit" class="Btn" value="Show in the store"/>
                             {% endif %}
                         </form>
+                        {% endif %}
 
                         <h3 id="files">2. Files</h3>
+                        {% if item['taken_down_at'] %}
+                        <p>Taken down: its files and screenshots can't be changed until it's restored (see <a href="#takedown">Takedown</a>).</p>
+                        {% else %}
                         <p class="hint">Type another name to rename the file, or to point this item at a file that's already there.
                             Upload to replace it; with a new name, the upload is for this item only. Old direct links to a renamed file stop working.</p>
                         <table class="details">
@@ -150,6 +155,44 @@
                             <input type="file" name="screenshots" multiple="multiple" accept=".jpg,.jpeg,image/jpeg"/>
                             <input type="submit" class="Btn" value="Add screenshots"/>
                             <span class="hint">JPEG, up to {{ max_screenshots }} in all; added after the last one.</span>
+                        </form>
+                        {% endif %}
+                        {% endif %}{# not taken down #}
+
+                        <h3 id="takedown">4. Takedown</h3>
+                        {% if errors.get('takedown') %}<span class="fieldError">{{ errors['takedown'] }}</span><br/>{% endif %}
+                        {% if item['taken_down_at'] %}
+                        <div class="alert alert-warning">Taken down on {{ item['taken_down_at'].strftime('%Y-%m-%d %H:%M') }}. Reason: {{ item['takedown_reason']|nl2br }}</div>
+                        <p><b>Files moved out of the store:</b> {{ taken_down_files|join(', ') if taken_down_files else 'none' }}</p>
+                        <form action="{{ url_for('admin.takedown', content_id=item['id']) }}" method="post" class="inline">
+                            {{ csrf() }}
+                            <input type="hidden" name="action" value="restore"/>
+                            <input type="submit" class="Btn" value="Restore"/>
+                            <span class="hint">After a successful counter-notice, or a mistake: the files go back and the item can be shown again. It stays hidden until you show it.</span>
+                        </form>
+                        {% else %}
+                        <p class="hint">After a copyright notice or a report of illegal content: the item is hidden, can't be shown until it's restored,
+                            and the files only it uses move out of the content directory, so direct links to them stop working.</p>
+                        <table class="details">
+                            <tr><th>Moves out</th><td>{{ takedown_plan[0]|join(', ') if takedown_plan[0] else 'Nothing' }}</td></tr>
+                            {% if takedown_plan[1] %}<tr><th>Stays</th><td>{{ takedown_plan[1]|join(', ') }} <span class="hint">Other items use these: take them down too if they infringe.</span></td></tr>{% endif %}
+                            {% if takedown_plan[2] %}<tr><th>Missing</th><td>{{ takedown_plan[2]|join(', ') }}</td></tr>{% endif %}
+                        </table>
+                        <form action="{{ url_for('admin.takedown', content_id=item['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                <input type="hidden" name="action" value="takedown"/>
+                                {% if errors.get('takedown_reason') %}<span class="fieldError">{{ errors['takedown_reason'] }}</span><br/>{% endif %}
+                                <label for="takedown_reason">Reason:</label>
+                                <textarea id="takedown_reason" name="takedown_reason" rows="3" cols="40">{{ request.form.get('takedown_reason', '') if request.endpoint == 'admin.takedown' else '' }}</textarea>
+                                <span class="hint">Kept in the history. Say what was claimed and by whom (a company name, not a person's e-mail address).</span><br/>
+                                {% if uploaders %}
+                                <label class="forCheckbox"><input type="checkbox" name="notify" value="1" checked="checked"/> E-mail the reason to the uploader ({{ uploaders|length }})</label><br/>
+                                {% else %}
+                                <span class="hint">Added by an admin or before submissions existed: there's no uploader to tell.</span><br/>
+                                {% endif %}
+                                <input type="submit" class="Btn" value="Take down"/>
+                            </fieldset>
                         </form>
                         {% endif %}
 
