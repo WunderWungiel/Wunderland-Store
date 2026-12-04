@@ -1,7 +1,7 @@
 # Wunderland Store JSON API (v1)
 
-A read-only JSON API for native Symbian store clients (Qt 4.x, Symbian C++). It covers browsing, search, item
-details, ratings, downloads, news, update checks and old Ovi Store links.
+A JSON API for native Symbian store clients (Qt 4.x, Symbian C++). It covers browsing, search, item details,
+ratings, downloads, news, update checks and old Ovi Store links, and, with an account, logging in and rating items.
 
 The examples below are real responses from a test server with example data. Long ones are shortened where marked.
 
@@ -39,14 +39,41 @@ A trailing slash is optional: `/api/v1/content` and `/api/v1/content/` are the s
 
 ### Methods
 
-Every endpoint is `GET` (and `HEAD`), except [`POST /updates`](#post-updates). Nothing in v1 changes data, apart
-from the view counter of [`GET /content/{id}`](#get-contentid).
+Browsing is `GET` (and `HEAD`), plus [`POST /updates`](#post-updates), which changes nothing. The account endpoints
+use `POST`, `PUT` and `DELETE`; see the [endpoint list](#6-endpoints). Apart from those, the only thing a request
+changes is the view counter of [`GET /content/{id}`](#get-contentid).
 
-### No cookies, no login
+**Method override.** Some device HTTP stacks and operator proxies drop `PUT` and `DELETE`. Send a `POST` with the
+header `X-HTTP-Method-Override: PUT` (or `DELETE`) instead, and it's handled as that method. Only on `POST`, and only
+those two values, in capitals; anything else is `400 bad_request`.
 
-The API is stateless. It never sets cookies and ignores the ones you send. There are no accounts in v1: login,
-rating items and uploads come later and will use an `Authorization: Bearer` header. Until then, those paths return
-`404` like any unknown path.
+### Authentication
+
+Most endpoints work without an account. Logging in ([`POST /auth/token`](#post-authtoken)) gives a token; send it
+with every request from then on:
+
+```
+Authorization: Bearer 6hT0yC1n0Q4m9rK2vS8xZ3pL5wE7aB1dF0gH2jK4lM6
+```
+
+- **Without the header** the request is anonymous: everything public works, and the endpoints marked *token* below
+  answer `401 unauthorized`.
+- **With a token that isn't valid** (unknown, expired, revoked, mistyped, or another scheme such as `Basic`) every
+  endpoint answers `401 invalid_token`, even public ones. The server never treats it as anonymous, so a client never
+  shows "logged in" while the server sees a guest. On `invalid_token`, drop the stored token and ask the user to log
+  in again. Don't send the old header with the login request either: it would get the same `401`.
+- Every `401` carries a `WWW-Authenticate: Bearer` header (`Bearer error="invalid_token"` for a bad token).
+- **A token lasts 90 days from its last use.** Each request with it pushes the expiry to 90 days from now (written
+  at most once an hour, so `expires_at` may lag by up to an hour). A client that calls [`GET /me`](#get-me) on
+  launch stays logged in for as long as it's used. There is no refresh token.
+- A token ends when the user logs out ([`DELETE /auth/token`](#delete-authtoken)), revokes it in the list of their
+  devices ([`/me/tokens`](#get-metokens)), or changes the password (on the web or through the API), which ends every
+  other token and web login of the account.
+- Tokens are opaque strings. Store them as they come and don't parse them.
+- **Plain HTTP carries the token in the clear**, like any password sent that way. Use HTTPS where the device can.
+
+The API never sets cookies and ignores the ones you send, so a web login doesn't log in the API, nor the other way
+round. There is no rate limit on logins yet; a `429 rate_limited` may appear later.
 
 ### Compression
 
@@ -71,7 +98,7 @@ A list that isn't paginated (reference data, clients, update results):
 {"data": [...]}
 ```
 
-A paginated list (`/content`, `/news`):
+A paginated list (`/content`, `/news`, `/me/ratings`):
 
 ```json
 {
@@ -119,12 +146,16 @@ Each response carries a `Cache-Control` header:
 | Responses | `Cache-Control` |
 |---|---|
 | `/content-types`, `/platforms`, `/categories` and their single items | `public, max-age=3600` |
-| `/content/{id}/related` (random order) and `POST /updates` | `no-store` |
+| `/content/{id}/related` (random order), `POST /updates`, `POST /auth/token`, `POST /auth/register` and `POST /me/password` | `no-store` |
 | Errors and redirects | `no-store` |
 | Everything else (`/`, content lists and items, ratings, news, clients, legacy lookups) | `no-cache` |
+| Any other `200` to a request with a token | `private, no-cache` |
 
 `no-cache` means "you may store it, but check with the server before reusing it". The API sends no `ETag` or
 `Last-Modified`, so in practice that is a new request each time. Reference data can be kept for an hour.
+
+Every response carries `Vary: Authorization`, and every answer to a token is `private`, so a shared cache (an
+operator proxy) never hands one user's `/me` or rating to another.
 
 ---
 
@@ -166,14 +197,20 @@ Codes:
 | Status | `code` | When |
 |---|---|---|
 | 400 | `invalid_parameter` | A query parameter or body field has a bad value. `details.parameter` names it. |
-| 400 | `bad_request` | The request as a whole is wrong (for example a `POST /updates` body that isn't a JSON object). |
+| 400 | `bad_request` | The request as a whole is wrong (for example a body that isn't a JSON object, or a bad `X-HTTP-Method-Override`). |
+| 401 | `unauthorized` | The endpoint needs a token and the request has none. |
+| 401 | `invalid_token` | The token is unknown, expired or revoked, or the `Authorization` header isn't `Bearer <token>`. |
+| 401 | `invalid_credentials` | Wrong email or password at login, or wrong current password when changing it. |
+| 403 | `email_not_confirmed` | Right password, but the account isn't confirmed yet (the link is in the confirmation email). |
 | 404 | `not_found` | Unknown path, unknown ID, or a hidden item. |
 | 405 | `method_not_allowed` | Wrong method for the path. The `Allow` header lists the right ones. |
-| 413 | `payload_too_large` | `POST /updates` body over 64 KiB. |
+| 409 | `conflict` | Registering with an email or username that's taken. `details.field` is `email` or `username`. |
+| 413 | `payload_too_large` | A body over its limit: 64 KiB for `POST /updates`, 16 KiB for the others. |
 | 500 | `internal_error` | A bug on the server. |
+| 503 | `mail_unavailable` | Registering: the confirmation email couldn't be sent. No account was created; try again later. |
 | 503 | `service_unavailable` | The server is temporarily down. May carry `Retry-After`. |
 
-Reserved for later versions: `401 unauthorized`, `403 forbidden`, `409 conflict`, `429 rate_limited`.
+Reserved for later versions: `403 forbidden`, `429 rate_limited`.
 
 The server never answers a bad parameter with a redirect or a silent fallback: a typo in your client shows up as a
 `400` at once. An unknown filter value (type, platform, category) is a `400` as well, never an empty list.
@@ -193,7 +230,7 @@ Give each parameter the endpoint reads at most once. A repeated one (`?platform=
 
 ### Pagination
 
-`/content` and `/news` are paginated.
+`/content`, `/news` and `/me/ratings` are paginated.
 
 | Parameter | Default | Allowed |
 |---|---|---|
@@ -367,6 +404,34 @@ An item hosted elsewhere:
 | `type_id` | string | The content type it belongs to. |
 | `content_count` | integer | Visible items in it, for the `platform` filter of the request if given. |
 
+### User
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | integer | |
+| `username` | string | |
+| `email` | string | Lowercase. |
+| `role` | string | `user` or `admin`. An admin's token has no extra powers in v1. |
+| `created_at` | timestamp | When the account was registered. |
+
+```json
+{"created_at": "2026-11-02T18:40:12Z", "email": "nokiafan@example.com", "id": 7, "role": "user", "username": "nokiafan1"}
+```
+
+### Token
+
+One device the user is logged in on, from [`GET /me/tokens`](#get-metokens). The token itself is never shown again
+after login.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | integer | For [`DELETE /me/tokens/{id}`](#delete-metokensid). |
+| `device_name` | string or `null` | What the client sent at login, else its `User-Agent`, cut to 64 characters. |
+| `created_at` | timestamp | When the user logged in. |
+| `last_used_at` | timestamp | Updated at most once an hour. |
+| `expires_at` | timestamp | 90 days after `last_used_at`. |
+| `current` | boolean | `true` for the token making this request. |
+
 ### News item
 
 | Field | Type | Notes |
@@ -390,19 +455,32 @@ An item hosted elsewhere:
 | GET | [`/content`](#get-content) | Browse, search and look up items (paginated) |
 | GET | [`/content/{id}`](#get-contentid) | Item detail |
 | GET | [`/content/{id}/related`](#get-contentidrelated) | Items from the same category |
-| GET | [`/content/{id}/rating`](#get-contentidrating) | Rating with the number of ratings per star |
+| GET | [`/content/{id}/rating`](#get-contentidrating) | Rating with the number of ratings per star, and your own |
+| PUT, DELETE | [`/content/{id}/rating`](#put-contentidrating) | Rate an item, or take the rating back (token) |
 | GET | [`/content/{id}/download`](#get-contentiddownload) | Redirect to the file |
 | POST | [`/updates`](#post-updates) | Update check for installed apps |
 | GET | [`/news`](#get-news), `/news/{id}` | News (paginated) |
 | GET | [`/clients`](#get-clients) | Downloadable store clients |
 | GET | [`/legacy/{prefix}/{old_id}`](#get-legacyprefixold_id) | Item for an old Ovi Store link |
+| POST | [`/auth/token`](#post-authtoken) | Log in: get a token |
+| DELETE | [`/auth/token`](#delete-authtoken) | Log out (token) |
+| POST | [`/auth/register`](#post-authregister) | Create an account |
+| GET | [`/me`](#get-me) | Your account (token) |
+| POST | [`/me/password`](#post-mepassword) | Change your password (token) |
+| GET | [`/me/tokens`](#get-metokens), DELETE `/me/tokens/{id}` | The devices you're logged in on (token) |
+| GET | [`/me/ratings`](#get-meratings) | Your ratings (token, paginated) |
+
+"(token)" means the endpoint needs an `Authorization: Bearer` header; without one it's `401 unauthorized` (see
+[Authentication](#authentication)). Every endpoint that takes a body wants a JSON object, at most 16 KiB (64 KiB for
+`POST /updates`), with any `Content-Type`.
 
 For every `{id}` in a path: an unknown ID, a hidden item, an ID that isn't a number and an ID over 2147483647 are
 all the same `404 not_found`. A hidden item looks exactly like one that never existed.
 
 ### `GET /`
 
-Server info. It doesn't touch the database, so it's also a cheap check that the store is reachable.
+Server info. Without a token it doesn't touch the database, so it's also a cheap check that the store is
+reachable.
 
 ```json
 {
@@ -414,8 +492,12 @@ Server info. It doesn't touch the database, so it's also a cheap check that the 
       "content": "http://ovi.wunderwungiel.pl/api/v1/content",
       "content_types": "http://ovi.wunderwungiel.pl/api/v1/content-types",
       "latest": "http://ovi.wunderwungiel.pl/api/v1/content?sort=created_at",
+      "me": "http://ovi.wunderwungiel.pl/api/v1/me",
+      "my_ratings": "http://ovi.wunderwungiel.pl/api/v1/me/ratings",
       "news": "http://ovi.wunderwungiel.pl/api/v1/news",
       "platforms": "http://ovi.wunderwungiel.pl/api/v1/platforms",
+      "register": "http://ovi.wunderwungiel.pl/api/v1/auth/register",
+      "token": "http://ovi.wunderwungiel.pl/api/v1/auth/token",
       "web": "http://ovi.wunderwungiel.pl/home"
     },
     "name": "Wunderland Store",
@@ -565,7 +647,7 @@ All filters combine: `?type=games&platform=s60v5&q=chess` searches the games for
 ### `GET /content/{id}`
 
 One item as a [detail](#content-detail). Each `GET` counts as a view of the item (as on the web store); `HEAD`
-doesn't.
+doesn't, nor does a `GET` with an admin's token.
 
 ```json
 {
@@ -634,7 +716,8 @@ Not paginated, since the order changes each time. `meta.total` is the number ret
 ### `GET /content/{id}/rating`
 
 The item's [rating](#rating) plus the number of ratings per star. `distribution` always has all five keys, as strings
-(JSON object keys are always strings).
+(JSON object keys are always strings). `mine` is your own rating, 1 to 5, with a token; `null` when you haven't rated
+the item or send no token.
 
 ```json
 {
@@ -643,10 +726,30 @@ The item's [rating](#rating) plus the number of ratings per star. `distribution`
     "content_id": 128,
     "count": 12,
     "distribution": {"1": 0, "2": 1, "3": 1, "4": 4, "5": 6},
+    "mine": 4,
     "rounded": 4
   }
 }
 ```
+
+### `PUT /content/{id}/rating`
+
+Token. Rates the item, or changes your rating of it. Body:
+
+```json
+{"rating": 4}
+```
+
+`rating` must be an integer from 1 to 5: `4.0`, `"4"` and `true` are `400 invalid_parameter`. The answer is the
+whole rating object of [`GET /content/{id}/rating`](#get-contentidrating), with the new average and `mine`, so you
+can redraw without another request. A hidden or unknown item is `404`.
+
+### `DELETE /content/{id}/rating`
+
+Token. Takes your rating back. The answer is the rating object with `"mine": null`; taking back a rating you never
+gave is fine and gives the same answer.
+
+Both work through `POST` with `X-HTTP-Method-Override` (see [Methods](#methods)).
 
 ### `GET /content/{id}/download`
 
@@ -827,6 +930,135 @@ number (`4242`).
 `content` is the item's [summary](#content-summary). It's a normal `200`, not a redirect. An unknown prefix, an unknown
 old ID and an item that's been hidden are all the same `404`.
 
+### `POST /auth/token`
+
+Log in. Body:
+
+```json
+{"device_name": "Nokia N8", "email": "nokiafan@example.com", "password": "..."}
+```
+
+- `email` and `password` are required strings. The email is trimmed and compared lowercase.
+- `device_name` is optional, at most 64 characters after trimming. It names the device in
+  [`/me/tokens`](#get-metokens); without one, the `User-Agent` stands in for it.
+
+```json
+{
+  "data": {
+    "expires_at": "2027-03-04T10:00:00Z",
+    "token": "6hT0yC1n0Q4m9rK2vS8xZ3pL5wE7aB1dF0gH2jK4lM6",
+    "token_type": "Bearer",
+    "user": {"created_at": "2026-11-02T18:40:12Z", "email": "nokiafan@example.com", "id": 7, "role": "user", "username": "nokiafan1"}
+  }
+}
+```
+
+The token is shown only here: store it. `expires_at` is by the server's clock; compare it with `server_time` from
+[`GET /`](#get-) if the device clock may be wrong. `user` is a [user](#user).
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid_parameter` | `email` or `password` missing or not a string, or `device_name` too long. |
+| 401 | `invalid_credentials` | Wrong email or password (the same answer for both). |
+| 403 | `email_not_confirmed` | The password is right, but the account isn't confirmed yet. |
+
+### `DELETE /auth/token`
+
+Token. Logs out: revokes the token of this request. Answers `{"data": {"revoked": true}}`. Other devices stay logged
+in.
+
+### `POST /auth/register`
+
+Creates an account and sends the confirmation email. Body:
+
+```json
+{"email": "nokiafan@example.com", "password": "...", "username": "nokiafan1"}
+```
+
+The rules are the web store's: the username is at least 7 letters and digits, the password at most 72 bytes in
+UTF-8, and the email a valid address (stored trimmed and lowercase).
+
+```json
+{
+  "data": {
+    "confirmation_required": true,
+    "user": {"created_at": "2026-12-04T10:00:00Z", "email": "nokiafan@example.com", "id": 7, "role": "user", "username": "nokiafan1"}
+  }
+}
+```
+
+There is no token yet: the user opens the link in the email (a web page) to confirm the account, then logs in. An
+account not confirmed within 24 hours is deleted, and the user can register again.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid_parameter` | A field is missing or breaks a rule; `details.parameter` names it, and `message` is the web store's explanation. |
+| 409 | `conflict` | The email or the username is taken; `details.field` says which. |
+| 503 | `mail_unavailable` | The email couldn't be sent. No account was created; try again later. |
+
+### `GET /me`
+
+Token. Your account, as a [user](#user). Call it on launch: it checks the token and keeps it alive (see
+[Authentication](#authentication)).
+
+### `POST /me/password`
+
+Token. Changes the password. Body:
+
+```json
+{"current_password": "...", "new_password": "..."}
+```
+
+Logs out every web login and every other device of the account; this token keeps working. `revoked_sessions` is
+how many were logged out.
+
+```json
+{"data": {"changed": true, "revoked_sessions": 3}}
+```
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid_parameter` | A field is missing or empty, or the new password is over 72 bytes in UTF-8. |
+| 401 | `invalid_credentials` | Wrong current password. The token is still fine. |
+
+### `GET /me/tokens`
+
+Token. The devices you're logged in on, as [tokens](#token), most recently used first. Not paginated.
+
+```json
+{
+  "data": [
+    {"created_at": "2026-11-20T08:00:00Z", "current": true, "device_name": "Nokia N8", "expires_at": "2027-03-04T10:00:00Z", "id": 12, "last_used_at": "2026-12-04T10:00:00Z"},
+    {"created_at": "2026-10-01T17:30:00Z", "current": false, "device_name": "Nokia E72", "expires_at": "2027-01-15T19:02:00Z", "id": 9, "last_used_at": "2026-10-17T19:02:00Z"}
+  ]
+}
+```
+
+### `DELETE /me/tokens/{id}`
+
+Token. Logs one of your devices out. Answers `{"data": {"revoked": true}}`. Another user's token is `404`, like
+one that doesn't exist. Revoking the current token is the same as logging out.
+
+### `GET /me/ratings`
+
+Token. Your ratings, the last changed first, paginated ([Pagination](#pagination)). Ratings of items that have been
+hidden are left out and not counted.
+
+| Field | Type | Notes |
+|---|---|---|
+| `rating` | integer | 1 to 5. |
+| `rated_at` | timestamp | When you last gave or changed it. |
+| `content` | object | The item's [summary](#content-summary). |
+
+```json
+{
+  "data": [
+    {"content": {"id": 128, "title": "Handy Notes", "...": "..."}, "rated_at": "2026-12-04T10:00:00Z", "rating": 4}
+  ],
+  "meta": {"page": 1, "per_page": 10, "total": 1, "total_pages": 1}
+}
+```
+
 ---
 
 ## 7. Recipes
@@ -853,6 +1085,17 @@ of up to 100 to `POST /updates` with the device's platform, and show the entries
 **What's new since last time.** Remember the `server_time` of your last check and send it as
 `GET /content?updated_since=2026-11-01T12:00:00Z&platform=s60v3`. Remember: a newer `updated_at` means the item
 changed, not necessarily that its version did.
+
+**Logging in.** On launch, if a token is stored, `GET /me` with it: a `200` shows the user as logged in (and keeps
+the token alive), a `401 invalid_token` means it's gone: drop it and show the login form. Log in with
+`POST /auth/token`, sending the phone model as `device_name`, and store the token. To log out,
+`DELETE /auth/token`, then drop the token.
+
+**Registering.** `POST /auth/register`, then tell the user to open the link in the email. Logging in before that
+gives `403 email_not_confirmed`; say so rather than "wrong password".
+
+**Rating.** On the item page, `GET` the item's `links.rating` with the token to show the stars and `mine`. When the
+user picks a value, `PUT` it there (or `POST` with `X-HTTP-Method-Override: PUT`) and redraw from the answer.
 
 **Error handling.** Parse the JSON body and switch on `error.code`. If the body isn't JSON (a proxy answered), fall
 back to the HTTP status. A `404` on an item you had saved means it's gone or hidden: drop it from favourites.

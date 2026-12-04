@@ -7,6 +7,10 @@ the smoke tests. The reference for client authors is `docs/api.md` (step 9). Sti
 `.sis`/`.sisx` and a JAD/JAR (5.7) and settle open question 2. The fixes from the review before pushing are in
 section 10.
 
+Phase 2 (accounts, tokens and ratings, section 7) is built too, to the design in
+[api-accounts-plan.md](api-accounts-plan.md), which changed some of section 7's ideas: no refresh token, no `PATCH`
+or `DELETE /me`, and rate limiting deferred.
+
 Goal: a REST/JSON API that covers every store feature, for a new native Symbian client (Qt 4.x / Symbian C++).
 Login, ratings by users and admin uploads come in a later phase; this plan reserves their shape so v1 doesn't have
 to change when they arrive.
@@ -204,12 +208,13 @@ All paths are relative to `/api/v1`. All are `GET` (and `HEAD`) in v1 unless mar
 | GET | `/legacy/{prefix}/{old_id}` | Old Ovi Store ID → content | 1 |
 | PUT | `/content/{content_id}/rating` | Rate 1–5 (own rating) | 2 |
 | DELETE | `/content/{content_id}/rating` | Remove own rating | 2 |
-| POST | `/auth/register`, `/auth/token`, `/auth/refresh`; DELETE `/auth/token` | Accounts and tokens | 2 |
-| GET/PATCH/DELETE | `/me`; GET `/me/ratings`; POST `/me/password` | Own account | 2 |
+| POST | `/auth/register`, `/auth/token`; DELETE `/auth/token` | Accounts and tokens | 2 |
+| GET | `/me`, `/me/ratings`, `/me/tokens`; POST `/me/password`; DELETE `/me/tokens/{id}` | Own account | 2 |
 | POST | `/content` (multipart) | Upload | 3 |
 | PATCH/DELETE | `/content/{content_id}` | Edit / hide | 3 |
 
-Phase 2 and 3 endpoints don't exist in v1: they return `404` like any unknown path, not `401`.
+Phase 3 endpoints don't exist yet: they return `404` like any unknown path, not `401`. Phase 2 endpoints exist
+since phase 2 was built; adding endpoints isn't a breaking change.
 
 ---
 
@@ -681,9 +686,13 @@ Order matters only where noted.
 
 ---
 
-## 7. Phase 2: authentication (reserved, not built in v1)
+## 7. Phase 2: authentication (built)
 
-Constraints worked out now so v1 doesn't block it:
+Built to the detailed design in [api-accounts-plan.md](api-accounts-plan.md), which settles the open points below:
+one opaque token with a sliding 90-day expiry and no refresh token, no account deletion or `PATCH /me` yet, and
+rate limiting deferred. The notes below are the constraints worked out before v1, kept for the reasoning.
+
+Constraints worked out then so v1 didn't block it:
 
 - **Transport:** tokens will often travel over plain HTTP (2.2). Anything sent in `Authorization` can be sniffed on
   those devices. That argues for **opaque, revocable, DB-backed tokens** (the existing `sessions` table, or a new
