@@ -1,3 +1,4 @@
+import hashlib
 import os
 import secrets
 import stat
@@ -672,10 +673,18 @@ def generate_password(password):
     return password_hash.decode('utf-8')
 
 
+def hash_token(token):
+    """The SHA-256 of a session or API token, as stored in the database.
+
+    The same bytes as Postgres sha256(convert_to(token, 'UTF8')), which migration 003 used.
+    """
+    return hashlib.sha256(token.encode('utf-8')).digest()
+
+
 def get_session(token):
 
-    query = "SELECT users.id, users.username, users.email, users.role, sessions.token, sessions.user_id, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token = %s AND sessions.expires_at > NOW()"
-    params = [token]
+    query = "SELECT users.id, users.username, users.email, users.role, sessions.user_id, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = %s AND sessions.expires_at > NOW()"
+    params = [hash_token(token)]
 
     with pool.connection() as connection:
         with connection.cursor() as cursor:
@@ -685,8 +694,8 @@ def get_session(token):
 
 def delete_session(token):
 
-    query = "DELETE FROM sessions WHERE token = %s"
-    params = [token]
+    query = "DELETE FROM sessions WHERE token_hash = %s"
+    params = [hash_token(token)]
 
     with pool.connection() as connection:
         with connection.cursor() as cursor:
@@ -743,8 +752,8 @@ def create_session(user_id):
     token = secrets.token_urlsafe(32)
     expires_at = datetime.now(timezone.utc) + timedelta(days=30)
 
-    query = "INSERT INTO sessions (user_id, token, expires_at) VALUES (%s, %s, %s)"
-    params = [user_id, token, expires_at]
+    query = "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (%s, %s, %s)"
+    params = [user_id, hash_token(token), expires_at]
 
     with pool.connection() as connection:
         with connection.cursor() as cursor:
@@ -797,8 +806,8 @@ def change_password(user_id, password, current_token=None):
         with connection.cursor() as cursor:
             cursor.execute(query, params)
             cursor.execute(
-                "DELETE FROM sessions WHERE user_id = %s AND token IS DISTINCT FROM %s",
-                (user_id, current_token)
+                "DELETE FROM sessions WHERE user_id = %s AND token_hash IS DISTINCT FROM %s",
+                (user_id, hash_token(current_token) if current_token else None)
             )
 
 

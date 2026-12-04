@@ -1007,6 +1007,26 @@ def backdate_submissions(submission_ids, days):
         cursor.execute("ALTER TABLE submissions ENABLE TRIGGER update_submissions_updated_at")
 
 
+def hash_matches_postgres():
+    """db.hash_token gives the bytes of Postgres sha256(), which migration 003 used on the old tokens."""
+    token = "Zażółć-gęślą_jaźń~42"
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        expected = bytes(execute(cursor, "SELECT sha256(convert_to(%s, 'UTF8')) AS h", (token,))['h'])
+    return db.hash_token(token) == expected or f"{db.hash_token(token).hex()} != {expected.hex()}"
+
+
+def stored_session_hashed(client):
+    with client.session_transaction() as session:
+        token = session.get('token')
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        columns = {row['column_name'] for row in cursor.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'sessions'").fetchall()}
+        row = execute(cursor, "SELECT 1 AS found FROM sessions WHERE token_hash = %s", (db.hash_token(token),))
+    if 'token' in columns:
+        return "sessions still has a plain token column"
+    return bool(row) or "no session row with the hash of the cookie's token"
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1271,6 +1291,8 @@ def run_checks(ids):
         run.check(client, 'GET', '/api/v1/no/such/endpoint', 404, api=True)
         run.check(client, 'GET', '/api/v2/', 404, api=True)
 
+    run.verify("db.hash_token matches Postgres sha256()", hash_matches_postgres)
+
     # Logging in through the form, then the logged-in pages.
     with app.test_client() as client:
         run.check(client, 'GET', '/login', 200)
@@ -1284,6 +1306,7 @@ def run_checks(ids):
         else:
             run.failures += 1
             print("FAIL login set no session token")
+        run.verify("the session is stored as a hash of the cookie's token", lambda: stored_session_hashed(client))
 
         run.check(client, 'GET', '/profile', 200, contains='smokeadmin')
         run.check(client, 'GET', '/login', 302)

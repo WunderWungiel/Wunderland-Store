@@ -288,9 +288,9 @@ ALTER SEQUENCE public.ratings_id_seq OWNED BY public.ratings.id;
 CREATE TABLE public.sessions (
     id integer NOT NULL,
     user_id integer,
-    token text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    expires_at timestamp with time zone NOT NULL
+    expires_at timestamp with time zone NOT NULL,
+    token_hash bytea NOT NULL
 );
 
 
@@ -637,11 +637,11 @@ ALTER TABLE ONLY public.sessions
 
 
 --
--- Name: sessions sessions_token_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: sessions sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.sessions
-    ADD CONSTRAINT sessions_token_key UNIQUE (token);
+    ADD CONSTRAINT sessions_token_hash_key UNIQUE (token_hash);
 
 
 --
