@@ -436,7 +436,7 @@ def fetch_page(fetch):
 
 @api.route('/')
 def index():
-    # No DB access, so it doubles as a cheap reachability check for clients.
+    # No DB access without a token, so it doubles as a cheap reachability check for clients.
     return envelope({
         'name': STORE_NAME,
         'api_version': API_VERSION,
