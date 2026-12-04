@@ -19,8 +19,7 @@ def clean():
         with connection.cursor() as cursor:
             cursor.execute("DELETE FROM users WHERE confirmation_token_expires_at < NOW()")
             users = cursor.rowcount
-            cursor.execute("DELETE FROM sessions WHERE expires_at < NOW()")
-            sessions = cursor.rowcount
+    sessions = db.delete_expired_sessions()
     api_tokens = db.delete_expired_api_tokens()
     logger.info("Deleted %d expired unconfirmed users, %d expired sessions and %d expired API tokens",
                 users, sessions, api_tokens)

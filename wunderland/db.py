@@ -711,35 +711,6 @@ def generate_password(password):
     return password_hash.decode('utf-8')
 
 
-def hash_token(token):
-    """The SHA-256 of a session or API token, as stored in the database.
-
-    The same bytes as Postgres sha256(convert_to(token, 'UTF8')), which migration 003 used.
-    """
-    return hashlib.sha256(token.encode('utf-8')).digest()
-
-
-def get_session(token):
-
-    query = "SELECT users.id, users.username, users.email, users.role, sessions.user_id, sessions.expires_at FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = %s AND sessions.expires_at > NOW()"
-    params = [hash_token(token)]
-
-    with pool.connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query, params)
-            return cursor.fetchone()
-
-
-def delete_session(token):
-
-    query = "DELETE FROM sessions WHERE token_hash = %s"
-    params = [hash_token(token)]
-
-    with pool.connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query, params)
-
-
 def get_user_by_id(user_id):
     query = "SELECT * FROM users WHERE id = %s"
     with pool.connection() as connection:
@@ -783,21 +754,6 @@ def confirm_user(user_id):
     with pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(query, params)
-
-
-def create_session(user_id):
-
-    token = secrets.token_urlsafe(32)
-    expires_at = datetime.now(timezone.utc) + timedelta(days=30)
-
-    query = "INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (%s, %s, %s)"
-    params = [user_id, hash_token(token), expires_at]
-
-    with pool.connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(query, params)
-
-    return token
 
 
 def register(email, password, username):
@@ -849,8 +805,56 @@ def change_password(user_id, password, current_token=None, current_api_token_id=
                                         keep_api_token_id=current_api_token_id, cursor=cursor)
 
 
-# API tokens: bearer tokens for native clients. Only their hash is stored, like web sessions.
-# A token expires API_TOKEN_LIFETIME after it was last used: touch_api_token() pushes the expiry.
+# Sessions and tokens: web sessions (the token in the login cookie) and API tokens (bearer
+# tokens for native clients). Only the SHA-256 of a token is stored, so a database dump or
+# backup holds no working login; the token itself is returned once and never read again.
+
+def hash_token(token):
+    """The SHA-256 of a session or API token, as stored in the database.
+
+    The same bytes as Postgres sha256(convert_to(token, 'UTF8')), which migration 003 used.
+    """
+    return hashlib.sha256(token.encode('utf-8')).digest()
+
+
+# A web session lasts SESSION_LIFETIME from login.
+SESSION_LIFETIME = timedelta(days=30)
+
+
+def create_session(user_id):
+    """Create a web session for user_id; returns its token, for the cookie."""
+    token = secrets.token_urlsafe(32)
+    with _cursor() as cursor:
+        cursor.execute("INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (%s, %s, now() + %s)",
+                       (user_id, hash_token(token), SESSION_LIFETIME))
+    return token
+
+
+def get_session(token):
+    """The user of a live web session (id, username, email, role, user_id, expires_at), or None."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT users.id, users.username, users.email, users.role, sessions.user_id, sessions.expires_at
+            FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE sessions.token_hash = %s AND sessions.expires_at > now()
+        """, (hash_token(token),))
+        return cursor.fetchone()
+
+
+def delete_session(token):
+    """Log a web session out."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM sessions WHERE token_hash = %s", (hash_token(token),))
+
+
+def delete_expired_sessions():
+    """Delete expired web sessions; returns how many."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM sessions WHERE expires_at < now()")
+        return cursor.rowcount
+
+
+# An API token expires API_TOKEN_LIFETIME after it was last used: touch_api_token() pushes the expiry.
 API_TOKEN_LIFETIME = timedelta(days=90)
 _API_TOKEN_COLUMNS = "id, device_name, created_at, last_used_at, expires_at"
 

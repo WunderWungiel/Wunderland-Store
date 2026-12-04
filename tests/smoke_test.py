@@ -28,7 +28,7 @@ import sys
 import tempfile
 import time
 import traceback
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
@@ -1079,10 +1079,29 @@ def run_api_token_db_checks(run, ids):
         db.get_api_token_user(expired_token) is None
         and [t['id'] for t in db.get_api_tokens(user_id)] == [row['id']]) or db.get_api_tokens(user_id))
 
+    live_session, expired_session = db.create_session(user_id), db.create_session(user_id)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = %s",
+                (db.hash_token(expired_session),))
+
+    def session_rows():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute("SELECT token_hash FROM sessions WHERE user_id = %s", (user_id,))
+            return {bytes(r['token_hash']) for r in cursor.fetchall()}
+    session = db.get_session(live_session)
+    run.verify("a new web session lasts 30 days, and an expired one finds nobody", lambda: bool(
+        session and session['id'] == user_id
+        and timedelta(days=29, hours=23) < session['expires_at'] - datetime.now(timezone.utc) <= timedelta(days=30)
+        and db.get_session(expired_session) is None) or session)
+
     result = app.test_cli_runner().invoke(args=['clean'])
     run.verify("flask clean deletes expired API tokens only", lambda: bool(
         result.exit_code == 0 and api_token_row(expired['id']) is None and api_token_row(row['id'])) or (
         result.exit_code, result.output))
+    run.verify("flask clean deletes expired web sessions only", lambda: (
+        session_rows() == {db.hash_token(live_session)}) or session_rows())
+    db.delete_session(live_session)
+    run.verify("delete_session logs a web session out", lambda: db.get_session(live_session) is None or "kept")
 
     run.verify("revoke_api_token refuses another user's token", lambda: (
         db.revoke_api_token(row['id'], ids['admin_id']) is False and db.get_api_token_user(token) is not None) or "revoked")
