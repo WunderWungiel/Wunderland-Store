@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 from werkzeug.exceptions import HTTPException
 
+from .. import accounts, db
 from .. import api_format as fmt
-from .. import db
 from ..config import config
 from ..helpers import external_url_for, get_download_url, get_file_path, to_version
 
@@ -190,12 +190,14 @@ def finalize_response(response):
     if response.status_code != 200:
         # Errors and redirects (downloads) may change at any time.
         response.headers['Cache-Control'] = 'no-store'
-    elif g.get('api_token_id') is not None:
-        # The answer may depend on the user (their rating, /me): never for a shared cache.
-        response.headers['Cache-Control'] = 'private, no-cache'
     else:
         view = current_app.view_functions.get(request.endpoint)
-        response.headers['Cache-Control'] = getattr(view, 'cache_control', DEFAULT_CACHE)
+        cache_control = getattr(view, 'cache_control', DEFAULT_CACHE)
+        # The answer may depend on the user (their rating, /me): never for a shared cache.
+        # no-store (e.g. a response carrying a new token) is stricter, so it stays.
+        if g.get('api_token_id') is not None and cache_control != 'no-store':
+            cache_control = 'private, no-cache'
+        response.headers['Cache-Control'] = cache_control
     response.vary.add('Authorization')
 
     # Every 401 says which scheme to use, whatever raised it.
@@ -380,6 +382,19 @@ def parse_json_body(max_size=JSON_BODY_MAX):
     if not isinstance(body, dict):
         raise api_error(400, 'bad_request', 'the body must be a JSON object')
     return body
+
+
+def body_string(body, name, required=True):
+    """The string field <name> of a JSON body.
+
+    Required, it must be a non-empty string; otherwise a string, or None when missing or null.
+    """
+    value = body.get(name)
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or (required and not value):
+        raise invalid_parameter(name, f"{name} must be a {'non-empty ' if required else ''}string")
+    return value
 
 
 def not_found(what):
@@ -712,3 +727,77 @@ def updates():
             'content': fmt.content_summary(item) if item else None,
         })
     return envelope(data)
+
+
+# Accounts: logging in for a token, logging out and registering.
+
+DEVICE_NAME_MAX = 64
+
+
+def parse_device_name(body):
+    """The trimmed device_name of a login, else the User-Agent cut to DEVICE_NAME_MAX, else None."""
+    name = (body_string(body, 'device_name', required=False) or '').strip()
+    if len(name) > DEVICE_NAME_MAX:
+        raise invalid_parameter('device_name', f"device_name must be at most {DEVICE_NAME_MAX} characters")
+    # Without one, /me/tokens still shows something to tell the devices apart.
+    return name or request.headers.get('User-Agent', '').strip()[:DEVICE_NAME_MAX] or None
+
+
+@api.route('/auth/token', methods=['POST'])
+@cache('no-store')
+def auth_token():
+    body = parse_json_body()
+    email = accounts.normalize_email(body_string(body, 'email'))
+    password = body_string(body, 'password')
+    device_name = parse_device_name(body)
+
+    # The same answer for an unknown email and a wrong password.
+    user = db.check_credentials(email, password)
+    if user is None:
+        raise api_error(401, 'invalid_credentials', "wrong email or password")
+    # Only after the password check, so it doesn't tell strangers which emails are registered.
+    if not user['confirmed']:
+        raise api_error(403, 'email_not_confirmed', "the account isn't confirmed yet: follow the link in the "
+                        "confirmation email")
+
+    token, row = db.create_api_token(user['id'], device_name)
+    return envelope({
+        'token': token,
+        'token_type': 'Bearer',
+        'expires_at': fmt.iso(row['expires_at']),
+        'user': fmt.user(user),
+    })
+
+
+@api.route('/auth/token', methods=['DELETE'])
+@token_required
+def auth_token_delete():
+    db.revoke_api_token(g.api_token_id, g.user['id'])
+    return envelope({'revoked': True})
+
+
+@api.route('/auth/register', methods=['POST'])
+@cache('no-store')
+def auth_register():
+    # The same checks and confirmation email as the web form (auth.register).
+    body = parse_json_body()
+    fields = {name: body_string(body, name) for name in ('email', 'username', 'password')}
+    errors = accounts.validate_registration(**fields)
+    if errors:
+        field, message = errors[0]
+        raise invalid_parameter(field, message)
+
+    try:
+        user = accounts.register(**fields)
+    except accounts.AccountExists as error:
+        raise api_error(409, 'conflict', f"the {error.field} is already taken", field=error.field) from None
+
+    # The confirmation link stays a web page.
+    confirm_url = external_url_for('auth.confirm', token=user['confirmation_token'])
+    try:
+        accounts.send_confirmation(user, confirm_url)
+    except accounts.MailFailed:
+        raise api_error(503, 'mail_unavailable', "the confirmation email couldn't be sent, so no account was "
+                        "created; try again later") from None
+
+    return envelope({'user': fmt.user(user), 'confirmation_required': True})

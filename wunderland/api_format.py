@@ -161,6 +161,17 @@ def content_detail(item):
     return data
 
 
+def user(row):
+    """A user account: from the users table or db.get_api_token_user(), never with secrets."""
+    return {
+        'id': row['id'],
+        'username': row['username'],
+        'email': row['email'],
+        'role': row['role'],
+        'created_at': iso(row['created_at']),
+    }
+
+
 def news(row):
     """A news item from db.get_news(); body is the HTML the web UI shows."""
     return {

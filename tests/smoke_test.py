@@ -1304,6 +1304,110 @@ def run_registration_checks(run):
         run.verify("accounts.send_confirmation deletes the user when the mail fails", mail_failed)
 
 
+API_EMAIL = "smoke-api@example.com"
+API_PASSWORD = "smoke-api-password"
+
+
+def confirm_by_email(email):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE users SET confirmed = TRUE WHERE email = %s", (email,))
+
+
+def api_login(run, client, email=API_EMAIL, password=API_PASSWORD, **fields):
+    """Log in through the API; returns the token, or None."""
+    response = run.check(client, 'POST', '/api/v1/auth/token', 200, api=True, headers={'Cache-Control': 'no-store'},
+                         json_body={'email': email, 'password': password, **fields})
+    return response.get_json()['data']['token'] if response is not None and response.status_code == 200 else None
+
+
+def run_api_auth_checks(run):
+    """Registering, logging in and out through the JSON API; mail is stubbed."""
+    register = '/api/v1/auth/register'
+    token_url = '/api/v1/auth/token'
+    fields = {'email': ' Smoke-API@Example.com ', 'username': 'smokeapi1', 'password': API_PASSWORD}
+
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email') as send:
+        for body, parameter, message in (
+                ({**fields, 'email': 5}, 'email', 'email must be a non-empty string'),
+                ({**fields, 'username': ''}, 'username', 'username must be a non-empty string'),
+                ({k: v for k, v in fields.items() if k != 'password'}, 'password', 'password must be'),
+                ({**fields, 'password': 'x' * 73}, 'password', 'at most 72 bytes'),
+                ({**fields, 'username': 'short'}, 'username', 'Wrong username.'),
+                ({**fields, 'email': 'not-an-email'}, 'email', 'Wrong e-mail address.')):
+            run.check(client, 'POST', register, 400, api=True, json_body=body, contains=[
+                '"code":"invalid_parameter"', f'"parameter":"{parameter}"', message])
+        for body, field in (({**fields, 'email': USER_EMAIL.upper()}, 'email'),
+                            ({**fields, 'username': 'smokeuser1'}, 'username')):
+            run.check(client, 'POST', register, 409, api=True, json_body=body,
+                      contains=['"code":"conflict"', f'"field":"{field}"'])
+        run.check(client, 'POST', register, 400, api=True, data='nope', contains='"bad_request"')
+        run.verify("a refused API registration sends no mail", lambda: not send.called or send.call_args_list)
+
+        response = run.check(client, 'POST', register, 200, api=True, json_body=fields,
+                             headers={'Cache-Control': 'no-store'},
+                             contains=['"confirmation_required":true', '"username":"smokeapi1"',
+                                       f'"email":"{API_EMAIL}"', '"role":"user"'],
+                             lacks=['confirmation_token', 'password'])
+        user = db.get_user_by_email(API_EMAIL)
+        run.verify("registering through the API mails the web confirmation link", lambda: bool(
+            response is not None and user and not user['confirmed'] and send.call_count == 1
+            and f"/confirm/{user['confirmation_token']}" in send.call_args.args[1]
+            and response.get_json()['data']['user']['id'] == user['id']) or (user, send.call_args))
+
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email', side_effect=OSError("no smtp")):
+        run.check(client, 'POST', register, 503, api=True, contains='"code":"mail_unavailable"', json_body={
+            'email': 'smoke-api-nomail@example.com', 'username': 'smokeapinomail', 'password': API_PASSWORD})
+    run.verify("a failed API confirmation mail deletes the new user", lambda: (
+        db.get_user_by_email('smoke-api-nomail@example.com') is None) or "kept")
+
+    with app.test_client() as client:
+        # Not confirmed yet: refused, but only for the right password.
+        run.check(client, 'POST', token_url, 403, api=True, contains='"code":"email_not_confirmed"',
+                  json_body={'email': API_EMAIL, 'password': API_PASSWORD})
+        for body in ({'email': API_EMAIL, 'password': 'wrong'}, {'email': 'nobody@example.com', 'password': 'x'},
+                     {'email': API_EMAIL, 'password': 'x' * 100}):
+            run.check(client, 'POST', token_url, 401, api=True, json_body=body,
+                      contains='"code":"invalid_credentials"', headers={'WWW-Authenticate': 'Bearer'})
+        for body, parameter in (({'password': API_PASSWORD}, 'email'), ({'email': API_EMAIL}, 'password'),
+                                ({'email': API_EMAIL, 'password': API_PASSWORD, 'device_name': 'x' * 65},
+                                 'device_name'),
+                                ({'email': API_EMAIL, 'password': API_PASSWORD, 'device_name': 8}, 'device_name')):
+            run.check(client, 'POST', token_url, 400, api=True, json_body=body,
+                      contains=['"invalid_parameter"', f'"parameter":"{parameter}"'])
+        confirm_by_email(API_EMAIL)
+
+        # The email is trimmed and lowercased; the device name is trimmed.
+        response = run.check(client, 'POST', token_url, 200, api=True, headers={'Cache-Control': 'no-store'},
+                             json_body={'email': ' SMOKE-API@example.com', 'password': API_PASSWORD,
+                                        'device_name': '  Nokia N8 '},
+                             contains=['"token_type":"Bearer"', '"expires_at":"20', '"username":"smokeapi1"'])
+        data = response.get_json()['data'] if response is not None else {}
+        token = data.get('token')
+        user_id = data.get('user', {}).get('id')
+        run.verify("the login token works and stores the device name", lambda: bool(
+            token and [t['device_name'] for t in db.get_api_tokens(user_id)] == ['Nokia N8']
+            and db.get_api_token_user(token)['id'] == user_id) or db.get_api_tokens(user_id))
+        # Without a device name, the User-Agent stands in for it, cut to 64 characters.
+        other = api_login(run, client, device_name='  ')
+        names = lambda: sorted((t['device_name'] or '') for t in db.get_api_tokens(user_id))  # noqa: E731
+        run.verify("a blank device name falls back to the User-Agent", lambda: (
+            len(names()) == 2 and names()[1].startswith('Werkzeug')) or names())
+        run.check(client, 'POST', token_url, 200, api=True, request_headers={'User-Agent': 'U' * 100},
+                  json_body={'email': API_EMAIL, 'password': API_PASSWORD})
+        run.verify("the User-Agent is cut to 64 characters", lambda: ('U' * 64) in names() or names())
+
+        # Logging out revokes only this token.
+        run.check(client, 'DELETE', token_url, 401, api=True, contains='"code":"unauthorized"',
+                  headers={'WWW-Authenticate': 'Bearer'})
+        run.check(client, 'DELETE', token_url, 200, api=True, request_headers=bearer(other),
+                  contains='"revoked":true', headers={'Cache-Control': 'private, no-cache'})
+        run.check(client, 'DELETE', token_url, 401, api=True, request_headers=bearer(other),
+                  contains='"invalid_token"')
+        run.verify("logging out leaves the other tokens", lambda: (
+            db.get_api_token_user(other) is None and db.get_api_token_user(token) is not None) or "revoked")
+    return token
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1617,6 +1721,7 @@ def run_checks(ids):
     run_rating_timestamp_checks(run, ids)
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
+    run_api_auth_checks(run)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
