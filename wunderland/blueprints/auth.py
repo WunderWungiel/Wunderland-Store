@@ -1,10 +1,8 @@
 from datetime import datetime, timezone
-import re
 
-from flask import Blueprint, current_app, g, request, session, flash, render_template, redirect, url_for
-from psycopg.errors import UniqueViolation
+from flask import Blueprint, g, request, session, flash, render_template, redirect, url_for
 
-from .. import csrf, db, helpers, mail
+from .. import accounts, csrf, db, helpers
 from ..access import safe_next
 
 auth = Blueprint('auth', __name__)
@@ -57,7 +55,7 @@ def register():
     if request.method == 'GET':
         return render_template("auth/register.html")
 
-    user_email = request.form.get('email', '').strip().lower()
+    email = request.form.get('email', '')
     username = request.form.get('username')
     password = request.form.get('password')
 
@@ -65,43 +63,19 @@ def register():
         flash(message, "danger")
         return redirect(url_for('.register'))
 
-    if not all([user_email, username, password]):
-        return fail("Fill in the form!")
-
-    if len(password.encode('utf-8')) > 72:
-        return fail("Password must be at most 72 bytes in UTF-8.")
-
-    if not re.fullmatch(r"[A-Za-z0-9]{7,}", username):
-        return fail("Wrong username. It should contain only letters and numbers and be 7-letters long or longer.")
-
-    if not re.match(r'^(?:[a-z0-9!#$%&\'*+/=?^_{|}-]+(?:\.[a-z0-9!#$%&\'*+/=?^_{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$', user_email):
-        return fail("Wrong e-mail address.")
-
-    if db.get_user_by_email(user_email):
-        return fail("Account already exists.")
-
-    if db.get_user_by_username(username):
-        return fail("Username already taken.")
+    errors = accounts.validate_registration(email, username, password)
+    if errors:
+        return fail(errors[0][1])
 
     try:
-        user = db.register(user_email, password, username)
-    except UniqueViolation as e:
-        if e.diag.constraint_name == 'users_username_key':
-            return fail("Username already taken.")
-        return fail("Account already exists.")
+        user = accounts.register(email, username, password)
+    except accounts.AccountExists as e:
+        return fail("Username already taken." if e.field == 'username' else "Account already exists.")
 
     confirm_url = helpers.external_url_for('auth.confirm', token=user['confirmation_token'])
-
     try:
-        mail.send_email(
-            "Confirm your account",
-            f"Please confirm your email by clicking the link below:\n{confirm_url}\nThank you.",
-            f"Please confirm your email by clicking the link below:<br><a href=\"{confirm_url}\">{confirm_url}</a><br>Thank you.",
-            user_email
-        )
-    except Exception:
-        current_app.logger.exception("Failed to send the confirmation email")
-        db.delete_user(user['id'])
+        accounts.send_confirmation(user, confirm_url)
+    except accounts.MailFailed:
         return fail("Could not send the confirmation email. Please try again later.")
 
     flash("Account created! Please confirm your email.", "success")

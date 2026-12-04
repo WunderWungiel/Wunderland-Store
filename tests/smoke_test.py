@@ -1232,6 +1232,78 @@ def run_api_plumbing_checks(run, ids):
     db.revoke_api_token(row['id'], ids['user_id'])
 
 
+def run_registration_checks(run):
+    """Registering on the web, and the accounts module behind it; mail is stubbed."""
+
+    def form(client, **fields):
+        return {'email': 'smoke-new@example.com', 'username': 'smokenew1', 'password': 'smoke-new-password',
+                'csrf_token': csrf_token(client), **fields}
+
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email') as send:
+        client.get('/register')
+        for fields, message in (({'email': ' '}, 'Fill in the form!'), ({'username': ''}, 'Fill in the form!'),
+                                ({'password': 'x' * 73}, 'Password must be at most 72 bytes in UTF-8.'),
+                                ({'username': 'short'}, 'Wrong username.'),
+                                ({'email': 'not-an-email'}, 'Wrong e-mail address.'),
+                                ({'email': USER_EMAIL.upper()}, 'Account already exists.'),
+                                ({'username': 'smokeuser1'}, 'Username already taken.')):
+            run.check(client, 'POST', '/register', 302, location='/register', data=form(client, **fields))
+            run.check(client, 'GET', '/register', 200, contains=message)
+        run.verify("a refused registration sends no mail", lambda: not send.called or send.call_args_list)
+
+        # The email is trimmed and lowercased; the confirmation link goes to that address.
+        run.check(client, 'POST', '/register', 200, contains='Account created! Please confirm your email.',
+                  data=form(client, email='  Smoke-New@Example.com '))
+        user = db.get_user_by_email('smoke-new@example.com')
+        run.verify("registering creates an unconfirmed user and mails the confirmation link", lambda: bool(
+            user and not user['confirmed'] and send.call_count == 1
+            and send.call_args.args[3] == 'smoke-new@example.com'
+            and f"/confirm/{user['confirmation_token']}" in send.call_args.args[1]) or (user, send.call_args))
+
+    # A mail that can't be sent takes the new user back.
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email', side_effect=OSError("no smtp")):
+        client.get('/register')
+        run.check(client, 'POST', '/register', 302, location='/register',
+                  data=form(client, email='smoke-nomail@example.com', username='smokenomail'))
+        run.check(client, 'GET', '/register', 200, contains='Could not send the confirmation email.')
+    run.verify("a failed confirmation mail deletes the new user", lambda: (
+        db.get_user_by_email('smoke-nomail@example.com') is None) or "kept")
+
+    # The accounts module itself, which the API shares.
+    accounts = importlib.import_module('wunderland.accounts')
+    run.verify("validate_registration reports every bad field", lambda: (
+        accounts.validate_registration(' A@B.example ', 'smokeuser9', 'pw') == []
+        and accounts.validate_registration('', 'smokeuser9', None) == [
+            ('email', 'Fill in the form!'), ('password', 'Fill in the form!')]
+        and [field for field, _ in accounts.validate_registration('nope', 'bad name', 'x' * 73)] == [
+            'password', 'username', 'email']) or accounts.validate_registration('nope', 'bad name', 'x' * 73))
+
+    def account_exists(*args):
+        try:
+            accounts.register(*args)
+        except accounts.AccountExists as error:
+            return error.field
+        return None
+    run.verify("accounts.register refuses a taken email or username", lambda: (
+        account_exists(' ' + USER_EMAIL.upper(), 'smokeuser9', 'pw') == 'email'
+        and account_exists('smoke-9@example.com', 'smokeuser1', 'pw') == 'username') or "registered")
+    with mock.patch.object(db, 'get_user_by_username', return_value=None):
+        run.verify("accounts.register maps a unique violation to the field", lambda: (
+            account_exists('smoke-9@example.com', 'smokeuser1', 'pw') == 'username') or "registered")
+
+    user = accounts.register(' Smoke-Acc@Example.com', 'smokeacc1', 'smoke-password')
+    run.verify("accounts.register lowercases and trims the email", lambda: bool(
+        user and user['email'] == 'smoke-acc@example.com' and 'password' not in user) or user)
+    with mock.patch('wunderland.mail.send_email', side_effect=OSError("no smtp")):
+        def mail_failed():
+            try:
+                accounts.send_confirmation(user, 'http://localhost/confirm/x')
+            except accounts.MailFailed:
+                return db.get_user_by_email('smoke-acc@example.com') is None or "user kept"
+            return "no MailFailed"
+        run.verify("accounts.send_confirmation deletes the user when the mail fails", mail_failed)
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1544,6 +1616,7 @@ def run_checks(ids):
     run_api_token_db_checks(run, ids)
     run_rating_timestamp_checks(run, ids)
     run_api_plumbing_checks(run, ids)
+    run_registration_checks(run)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
