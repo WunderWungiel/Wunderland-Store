@@ -958,7 +958,7 @@ The token is shown only here: store it. `expires_at` is by the server's clock; c
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid_parameter` | `email` or `password` missing or not a string, or `device_name` too long. |
+| 400 | `invalid_parameter` | `email` or `password` missing or not a string, or `device_name` not a string or too long. |
 | 401 | `invalid_credentials` | Wrong email or password (the same answer for both). |
 | 403 | `email_not_confirmed` | The password is right, but the account isn't confirmed yet. |
 
@@ -992,7 +992,7 @@ account not confirmed within 24 hours is deleted, and the user can register agai
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid_parameter` | A field is missing or breaks a rule; `details.parameter` names it, and `message` is the web store's explanation. |
+| 400 | `invalid_parameter` | A field is missing, not a string, or breaks a rule; `details.parameter` names it. For a broken rule, `message` is the web store's explanation. |
 | 409 | `conflict` | The email or the username is taken; `details.field` says which. |
 | 503 | `mail_unavailable` | The email couldn't be sent. No account was created; try again later. |
 

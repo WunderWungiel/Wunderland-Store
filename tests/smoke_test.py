@@ -1036,6 +1036,12 @@ def stored_session_hashed(client):
     return bool(row) or "no session row with the hash of the cookie's token"
 
 
+def session_row_exists(token):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = %s) AS e",
+                       (db.hash_token(token),))['e']
+
+
 def api_token_row(token_id):
     with db.pool.connection() as connection, connection.cursor() as cursor:
         return execute(cursor, "SELECT *, expires_at - now() AS left FROM api_tokens WHERE id = %s", (token_id,))
@@ -1104,7 +1110,8 @@ def run_api_token_db_checks(run, ids):
     run.verify("delete_session logs a web session out", lambda: db.get_session(live_session) is None or "kept")
 
     run.verify("revoke_api_token refuses another user's token", lambda: (
-        db.revoke_api_token(row['id'], ids['admin_id']) is False and db.get_api_token_user(token) is not None) or "revoked")
+        db.revoke_api_token(row['id'], ids['admin_id']) is False and db.get_api_token_user(token) is not None
+    ) or "revoked")
     run.verify("revoke_api_token revokes the user's own token", lambda: (
         db.revoke_api_token(row['id'], user_id) is True and db.get_api_token_user(token) is None) or "kept")
 
@@ -1132,8 +1139,8 @@ def run_api_token_db_checks(run, ids):
 
 def rating_row(content_id, user_id):
     with db.pool.connection() as connection, connection.cursor() as cursor:
-        return execute(cursor, "SELECT rating, created_at, updated_at FROM ratings WHERE content_id = %s AND user_id = %s",
-                       (content_id, user_id))
+        return execute(cursor, "SELECT rating, created_at, updated_at FROM ratings "
+                               "WHERE content_id = %s AND user_id = %s", (content_id, user_id))
 
 
 def run_rating_timestamp_checks(run, ids):
@@ -1917,8 +1924,12 @@ def run_checks(ids):
         # Logging out needs the CSRF token; without it the session stays.
         run.check(client, 'GET', '/logout', 302, location='/profile')
         run.check(client, 'GET', '/profile', 200, contains='smokeadmin')
+        with client.session_transaction() as session:
+            old_token = session.get('token')
         run.check(client, 'GET', f'/logout?csrf_token={csrf_token(client)}', 302, location='/home')
         run.check(client, 'GET', '/profile', 302, location='/login')
+        run.verify("logging out deletes the session row, not only the cookie", lambda: (
+            bool(old_token) and session_row_exists(old_token) is False) or old_token)
         # next= brings the user back after logging in, but only to a path on this site.
         run.check(client, 'GET', '/login?next=/profile', 200, contains='name="next" value="/profile"')
         run.check(client, 'POST', '/login', 302, location='/home', data={

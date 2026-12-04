@@ -85,7 +85,8 @@ def send_confirmation(user, confirm_url):
         mail.send_email(
             "Confirm your account",
             f"Please confirm your email by clicking the link below:\n{confirm_url}\nThank you.",
-            f"Please confirm your email by clicking the link below:<br><a href=\"{confirm_url}\">{confirm_url}</a><br>Thank you.",
+            f"Please confirm your email by clicking the link below:<br><a href=\"{confirm_url}\">{confirm_url}</a>"
+            "<br>Thank you.",
             user['email']
         )
     except Exception as error:
