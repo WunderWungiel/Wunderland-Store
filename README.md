@@ -118,3 +118,4 @@ Without Docker, run the file with `psql -v ON_ERROR_STOP=1 -f db/migrations/001_
 Later migrations in `db/migrations/` are applied the same way, in order, to a database created before them; each header says what it changes:
 
 - `003_hash_session_tokens.sql` stores web session tokens as SHA-256 hashes. Everyone stays logged in. Apply it before starting the new code, which no longer reads the old column.
+- `004_api_tokens.sql` adds the `api_tokens` table for logins from native clients.

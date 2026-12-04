@@ -796,19 +796,97 @@ def delete_user(user_id):
             cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
 
 
-def change_password(user_id, password, current_token=None):
+def change_password(user_id, password, current_token=None, current_api_token_id=None):
+    """Set a new password and log out everywhere else; returns how many sessions and tokens were revoked.
 
+    current_token (a web session) or current_api_token_id (an API token) is the one making the request,
+    which stays logged in.
+    """
     password_hash = generate_password(password)
-    query = "UPDATE users SET password = %s WHERE id = %s"
-    params = (password_hash, user_id)
 
     with pool.connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(query, params)
-            cursor.execute(
-                "DELETE FROM sessions WHERE user_id = %s AND token_hash IS DISTINCT FROM %s",
-                (user_id, hash_token(current_token) if current_token else None)
-            )
+            cursor.execute("UPDATE users SET password = %s WHERE id = %s", (password_hash, user_id))
+            return revoke_user_sessions(user_id, keep_session_token=current_token,
+                                        keep_api_token_id=current_api_token_id, cursor=cursor)
+
+
+# API tokens: bearer tokens for native clients. Only their hash is stored, like web sessions.
+# A token expires API_TOKEN_LIFETIME after it was last used: touch_api_token() pushes the expiry.
+API_TOKEN_LIFETIME = timedelta(days=90)
+_API_TOKEN_COLUMNS = "id, device_name, created_at, last_used_at, expires_at"
+
+
+def create_api_token(user_id, device_name):
+    """Create a token for user_id; returns (token, row). The token is not stored and can't be read again."""
+    token = secrets.token_urlsafe(32)
+    with _cursor() as cursor:
+        cursor.execute(f"""
+            INSERT INTO api_tokens (user_id, token_hash, device_name, expires_at)
+            VALUES (%s, %s, %s, now() + %s)
+            RETURNING {_API_TOKEN_COLUMNS}
+        """, (user_id, hash_token(token), device_name, API_TOKEN_LIFETIME))
+        return token, cursor.fetchone()
+
+
+def get_api_token_user(token):
+    """The user a live token belongs to, with token_id, last_used_at and expires_at; None if unknown or expired."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT users.id, users.username, users.email, users.role, users.created_at,
+                   api_tokens.id AS token_id, api_tokens.last_used_at, api_tokens.expires_at
+            FROM api_tokens JOIN users ON users.id = api_tokens.user_id
+            WHERE api_tokens.token_hash = %s AND api_tokens.expires_at > now()
+        """, (hash_token(token),))
+        return cursor.fetchone()
+
+
+def touch_api_token(token_id):
+    """Mark a token as used now and push its expiry to API_TOKEN_LIFETIME from now; returns the new expiry."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            UPDATE api_tokens SET last_used_at = now(), expires_at = now() + %s
+            WHERE id = %s RETURNING expires_at
+        """, (API_TOKEN_LIFETIME, token_id))
+        row = cursor.fetchone()
+        return row['expires_at'] if row else None
+
+
+def get_api_tokens(user_id):
+    """A user's live tokens, most recently used first."""
+    with _cursor() as cursor:
+        cursor.execute(f"""
+            SELECT {_API_TOKEN_COLUMNS} FROM api_tokens
+            WHERE user_id = %s AND expires_at > now()
+            ORDER BY last_used_at DESC, id DESC
+        """, (user_id,))
+        return cursor.fetchall()
+
+
+def revoke_api_token(token_id, user_id):
+    """Delete one of user_id's tokens; False if user_id has no token with that ID."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM api_tokens WHERE id = %s AND user_id = %s", (token_id, user_id))
+        return cursor.rowcount == 1
+
+
+def revoke_user_sessions(user_id, keep_session_token=None, keep_api_token_id=None, cursor=None):
+    """Delete a user's web sessions and API tokens, except the ones to keep; returns how many went."""
+    keep_hash = hash_token(keep_session_token) if keep_session_token else None
+    with _cursor(cursor) as cursor:
+        cursor.execute("DELETE FROM sessions WHERE user_id = %s AND token_hash IS DISTINCT FROM %s",
+                       (user_id, keep_hash))
+        revoked = cursor.rowcount
+        cursor.execute("DELETE FROM api_tokens WHERE user_id = %s AND id IS DISTINCT FROM %s",
+                       (user_id, keep_api_token_id))
+        return revoked + cursor.rowcount
+
+
+def delete_expired_api_tokens():
+    """Delete expired API tokens; returns how many."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM api_tokens WHERE expires_at < now()")
+        return cursor.rowcount
 
 
 def check_credentials(email, password):

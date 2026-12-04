@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import traceback
+from datetime import timedelta
 from unittest import mock
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
@@ -39,7 +40,7 @@ from wunderland.config import CONTENT_DIR, config
 TABLES = [
     'admin_log', 'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
     'submission_files', 'submission_platforms', 'submissions',
-    'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'users',
+    'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'api_tokens', 'users',
 ]
 
 TITLE = "Smoke Test App"
@@ -55,6 +56,7 @@ ADMIN_PASSWORD = "smoke-password"
 USER_EMAIL = "smoke-user@example.com"
 OTHER_EMAIL = "smoke-other@example.com"
 USER_PASSWORD = "smoke-user-password"
+TOKEN_EMAIL = "smoke-token@example.com"
 
 FIXTURE_FILES = {
     os.path.join(CONTENT_DIR, "files", f"{PREFIX}.sis"): b"not a real sis file",
@@ -1027,6 +1029,81 @@ def stored_session_hashed(client):
     return bool(row) or "no session row with the hash of the cookie's token"
 
 
+def api_token_row(token_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT *, expires_at - now() AS left FROM api_tokens WHERE id = %s", (token_id,))
+
+
+def run_api_token_db_checks(run, ids):
+    """API tokens in the database: stored hashed, sliding expiry, revoking, and password changes."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        user_id = execute(cursor, """
+            INSERT INTO users (email, password, confirmed, username) VALUES (%s, %s, true, 'smoketoken1')
+            RETURNING id""", (TOKEN_EMAIL, db.generate_password(USER_PASSWORD)))['id']
+
+    token, row = db.create_api_token(user_id, "Nokia N8")
+    stored = api_token_row(row['id'])
+    run.verify("an API token is stored as its hash, with a 90-day expiry", lambda: (
+        isinstance(token, str) and len(token) >= 40 and row['device_name'] == "Nokia N8"
+        and bytes(stored['token_hash']) == db.hash_token(token) and token.encode() not in bytes(stored['token_hash'])
+        and timedelta(days=89, hours=23) < stored['left'] <= timedelta(days=90)) or (row, stored))
+
+    user = db.get_api_token_user(token)
+    run.verify("get_api_token_user finds the user and the token", lambda: bool(
+        user and user['id'] == user_id and user['username'] == 'smoketoken1' and user['email'] == TOKEN_EMAIL
+        and user['role'] == 'user' and user['created_at'] and user['token_id'] == row['id']
+        and 'password' not in user and user['last_used_at'] and user['expires_at']) or user)
+    run.verify("get_api_token_user refuses an unknown token", lambda: db.get_api_token_user("garbage") is None)
+
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE api_tokens SET last_used_at = now() - interval '2 hours', "
+                        "expires_at = now() + interval '1 day' WHERE id = %s", (row['id'],))
+    db.touch_api_token(row['id'])
+    touched = api_token_row(row['id'])
+    run.verify("touch_api_token pushes the expiry to 90 days from now", lambda: (
+        timedelta(days=89, hours=23) < touched['left'] and touched['last_used_at'] > stored['last_used_at']
+        - timedelta(seconds=1)) or touched)
+
+    expired_token, expired = db.create_api_token(user_id, None)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE api_tokens SET expires_at = now() - interval '1 second' WHERE id = %s",
+                (expired['id'],))
+    run.verify("an expired API token finds nobody and isn't listed", lambda: (
+        db.get_api_token_user(expired_token) is None
+        and [t['id'] for t in db.get_api_tokens(user_id)] == [row['id']]) or db.get_api_tokens(user_id))
+
+    result = app.test_cli_runner().invoke(args=['clean'])
+    run.verify("flask clean deletes expired API tokens only", lambda: bool(
+        result.exit_code == 0 and api_token_row(expired['id']) is None and api_token_row(row['id'])) or (
+        result.exit_code, result.output))
+
+    run.verify("revoke_api_token refuses another user's token", lambda: (
+        db.revoke_api_token(row['id'], ids['admin_id']) is False and db.get_api_token_user(token) is not None) or "revoked")
+    run.verify("revoke_api_token revokes the user's own token", lambda: (
+        db.revoke_api_token(row['id'], user_id) is True and db.get_api_token_user(token) is None) or "kept")
+
+    # revoke_user_sessions keeps only the API token or the web session making the request.
+    kept_token, kept = db.create_api_token(user_id, "Kept")
+    other_token, _ = db.create_api_token(user_id, "Other")
+    web_session = db.create_session(user_id)
+    revoked = db.revoke_user_sessions(user_id, keep_api_token_id=kept['id'])
+    run.verify("revoke_user_sessions revokes all but the kept API token", lambda: (
+        revoked == 2 and db.get_api_token_user(kept_token) is not None and db.get_api_token_user(other_token) is None
+        and db.get_session(web_session) is None) or revoked)
+
+    # Changing the password on the web logs out the other web sessions and every API token, not this session.
+    # Plain clients: two "with" clients would interleave request contexts.
+    this, other = app.test_client(), app.test_client()
+    login(run, this, TOKEN_EMAIL, USER_PASSWORD)
+    login(run, other, TOKEN_EMAIL, USER_PASSWORD)
+    run.check(this, 'POST', '/change_password', 200, contains='Password changed', data={
+        'current_password': USER_PASSWORD, 'new_password': USER_PASSWORD + '2', 'csrf_token': csrf_token(this)})
+    run.check(this, 'GET', '/profile', 200, contains='smoketoken1')
+    run.check(other, 'GET', '/profile', 302, location='/login')
+    run.verify("a web password change revokes every API token", lambda: (
+        db.get_api_token_user(kept_token) is None and not db.get_api_tokens(user_id)) or db.get_api_tokens(user_id))
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1336,6 +1413,7 @@ def run_checks(ids):
         run.check(client, 'POST', '/login', 302, location='/profile', data={
             'email': ADMIN_EMAIL, 'password': ADMIN_PASSWORD, 'next': '/profile', 'csrf_token': csrf_token(client)})
 
+    run_api_token_db_checks(run, ids)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
