@@ -34,6 +34,7 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
 from flask import g
+from markupsafe import escape
 from werkzeug.exceptions import HTTPException
 
 from wunderland import db, editing, helpers
@@ -1677,6 +1678,19 @@ def run_checks(ids):
         run.check(client, 'GET', '/content/apps', 200, contains=TITLE)
         run.check(client, 'POST', '/platforms', 302, data={'platform_id': ''})  # no CSRF token
         run.check(client, 'GET', '/download', 200)
+        # The legal pages print the contact details from the config, and every footer links to them.
+        legal = config['legal']
+        for path, title in (('/terms', 'Terms of use'), ('/privacy', 'Privacy policy'),
+                            ('/copyright', 'Copyright and takedowns')):
+            run.check(client, 'GET', path, 200, contains=[
+                f'<title>{title} • ', str(escape(legal['operator'])), f'mailto:{legal["email"]}', 'Last updated',
+                '/terms">Terms</a>', '/privacy">Privacy</a>', '/copyright">Copyright</a>'])
+        run.check(client, 'GET', '/terms', 200, contains=f"law of {escape(legal['country'])}")
+        run.check(client, 'GET', '/privacy', 200, contains='no tracking')
+        run.check(client, 'GET', f'/item/{content_id}', 200, contains=[
+            f'href="mailto:{legal["email"]}?subject=Report%3A%20item%20{content_id}%2C%20Smoke%20Test%20App&amp;body=',
+            f'%2Fitem%2F{content_id}%0A%0A'])
+        run.check(client, 'GET', '/register', 200, contains='/terms">terms of use</a>')
         run.check(client, 'GET', '/feed.xml', 200, contains=NEWS_TITLE, xml=True)
         run.check(client, 'GET', f'/news/{news_id}', 200,
                   contains=['Smoke test news body.', f'<title>{NEWS_TITLE} • ', 'content="Smoke test news body.'])
@@ -1699,7 +1713,8 @@ def run_checks(ids):
         run.check(client, 'GET', '/sitemap.xml', 200, xml=True, contains=[
             '/home</loc>', '/content/apps</loc>', f"/content/apps?category_id={ids['category_id']}</loc>",
             f'/item/{content_id}</loc>', f'/content/{content_id}/images</loc>', f'/news/{news_id}</loc>',
-            '/news</loc>', '<lastmod>'], lacks='/content/games</loc>')  # the seed data has no games
+            '/news</loc>', '/terms</loc>', '/privacy</loc>', '/copyright</loc>', '<lastmod>'],
+                  lacks='/content/games</loc>')  # the seed data has no games
         run.check(client, 'GET', '/static/css/style.css', 200)
         run.check(client, 'GET', f'/static/content/icons/{PREFIX}.png', 200, contains='PNG')
         # Phones choose the installer by Content-Type, so these must not depend on the host's /etc/mime.types.

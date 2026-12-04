@@ -13,6 +13,17 @@ base_url: "http://ovi.wunderwungiel.pl"
 # method, put the tag's content value here and it's printed on every page.
 # DNS verification (a TXT record) needs nothing here.
 # google_site_verification: ""
+# Required: printed on the Terms, Privacy and Copyright pages (/terms, /privacy,
+# /copyright), which every footer links to.
+legal:
+  # Who runs the store: the party to the terms and the controller of personal data.
+  operator: "Your Name"
+  # Where copyright notices, privacy requests and reports go. Read it.
+  email: "legal@example.com"
+  # The country whose law governs the terms.
+  country: "Poland"
+  # Optional: a postal address, printed with the contact details.
+  # address: ""
 # The database connection isn't set here but with the POSTGRES_* environment
 # variables; see .env.example.
 email:

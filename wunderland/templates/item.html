@@ -107,6 +107,10 @@
                         <br/>
                         {% endif %}
 
+                        {% if item['report_url'] %}
+                        <p class="reportItem"><a href="{{ item['report_url'] }}">Report this item</a></p>
+                        {% endif %}
+
                         {% if recommended %}
                         <div class="related">
                             <h3>Here are items similar to {{ item['title'] }}:</h3>

@@ -2,12 +2,12 @@ import logging
 import math
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 
 from flask import current_app, flash, has_request_context, redirect, request, url_for
 from markupsafe import Markup, escape
 
-from .config import CANONICAL_URL, CONTENT_DIR, config
+from .config import CANONICAL_URL, CONTENT_DIR, LEGAL, config
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,14 @@ def accepts_uploads(view):
     """
     view.accepts_uploads = True
     return view
+
+
+def report_mailto(item):
+    """A mailto: link that starts a report of a published item to the legal contact address."""
+    subject = f"Report: item {item['id']}, {item['title']}"
+    body = (f"Item page: {canonical_url_for('store.item', content_id=item['id'])}\n\n"
+            "What is wrong with it, and who you are (if you hold rights in it):\n")
+    return f"mailto:{LEGAL['email']}?" + urlencode({'subject': subject, 'body': body}, quote_via=quote)
 
 
 def nl2br(text):

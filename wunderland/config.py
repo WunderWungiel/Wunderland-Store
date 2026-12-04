@@ -28,6 +28,10 @@ def _is_str(value):
     return isinstance(value, str)
 
 
+def _is_text(value):
+    return isinstance(value, str) and value.strip() != ''
+
+
 def _is_port(value):
     # The DB and SMTP libraries also accept a quoted port.
     return _is_int(value) or (isinstance(value, str) and value.strip().isdigit())
@@ -46,6 +50,9 @@ REQUIRED_KEYS = {
     'platforms.qtstore': (_is_list_of(_is_str), "a list of platform names"),
     'platforms.client': (_is_list_of(_is_str), "a list of platform names"),
     'clients': (lambda value: value is None or _is_list_of(_is_int)(value), "a list of content IDs"),
+    'legal.operator': (_is_text, "a non-empty string"),
+    'legal.email': (_is_text, "a non-empty string"),
+    'legal.country': (_is_text, "a non-empty string"),
 }
 
 _SIZE_UNITS = {'': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3}
@@ -162,6 +169,10 @@ def _validate(data):
         if value is not None and not check(value):
             problems.append(f"{key} must be {expected}, got {value!r}")
 
+    address = _lookup(data, 'legal.address')
+    if address not in (_MISSING, None) and not _is_text(address):
+        problems.append(f"legal.address must be a non-empty string, got {address!r}")
+
     verification = data.get('google_site_verification')
     if verification is not None and not (_is_str(verification) and verification.strip()):
         problems.append(f"google_site_verification must be a non-empty string, got {verification!r}")
@@ -208,6 +219,10 @@ else:
 
 # Optional Search Console HTML tag verification token, printed as a meta tag on every page.
 GOOGLE_SITE_VERIFICATION = (config.get('google_site_verification') or '').strip() or None
+
+# Who runs the store and how to reach them, for the Terms, Privacy and Copyright pages.
+LEGAL = {key: value.strip() for key, value in config['legal'].items()
+         if key in ('operator', 'email', 'country', 'address') and isinstance(value, str)}
 
 # Uploaded files, icons, screenshots and news. Optional; a relative path is resolved against the repo root.
 CONTENT_DIR = os.path.normpath(os.path.join(ROOT_DIR, config.get('content_dir') or 'content'))

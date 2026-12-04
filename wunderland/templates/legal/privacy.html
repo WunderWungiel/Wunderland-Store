@@ -1,0 +1,46 @@
+{% extends "legal/_page.html" %}
+{% set page_title = "Privacy policy" %}
+{% set meta_description = "What personal data Wunderland Store keeps, why, for how long, and your rights." %}
+
+{% block legal_text %}
+                            <p>Short version: the store keeps as little as it can. There are no ads, no analytics and no tracking, and we never sell or share your data.</p>
+
+                            <h3>Who is responsible</h3>
+                            <p>{{ legal['operator'] }} runs Wunderland Store and is the controller of the personal data described here. Write to <a href="mailto:{{ legal['email'] }}">{{ legal['email'] }}</a> with any question or request about your data.</p>
+
+                            <h3>Browsing without an account</h3>
+                            <p>The store's pages load nothing from other sites.</p>
+                            <p>Like any web server, ours records each request: your IP address, the address requested, the time, and what your browser or phone says about itself. We use these logs only to keep the store running and to protect it from abuse.</p>
+                            <p>Each item's page counts how often it was viewed, as a single number per item, not linked to you.</p>
+
+                            <h3>Cookies</h3>
+                            <p>The store sets one cookie. It keeps you logged in and remembers the phone platform you picked. The store can't work without it, so we don't ask for consent. Nothing else is stored on your device.</p>
+
+                            <h3>Your account</h3>
+                            <p>When you register we keep your username, your e-mail address and your password, stored so that nobody can read it, us included. We use your e-mail address to confirm your account and, if you upload something, to tell you what happened to it. No newsletters.</p>
+                            <p>We keep track of where you're logged in, so you stay logged in. For phone apps that includes the device name and when it was last used, so you can see your logins and end them.</p>
+                            <p>Your ratings are stored with your account. Other people see only each item's average.</p>
+
+                            <h3>Uploads</h3>
+                            <p>When you upload something we keep the files, the details you enter, any note to the reviewers and the review's outcome, linked to your account. A published item shows the publisher you entered, not your username. Admins' changes to items are logged with the admin's account.</p>
+
+                            <h3>Why we may use your data</h3>
+                            <ul>
+                                <li>Your account, uploads and ratings: to provide what you signed up for, under our agreement with you (the <a href="{{ url_for('store.terms') }}">terms of use</a>).</li>
+                                <li>Server logs and login records: our legitimate interest in keeping the store secure and working.</li>
+                                <li>Records of takedowns and other removals: our legitimate interest in handling legal claims, and our legal obligations.</li>
+                            </ul>
+
+                            <h3>How long we keep it</h3>
+                            <p>Only as long as it's needed. Unconfirmed accounts, old logins, abandoned uploads and the files of rejected ones are deleted automatically after a while. Your account and what's linked to it stay until you ask us to delete it. Content you published can stay in the store after that, no longer linked to you, as the terms allow.</p>
+
+                            <h3>Who else sees it</h3>
+                            <p>Our hosting provider stores the store's data, and our e-mail provider sends its e-mails; both act only on our instructions. We give data to authorities only when the law requires it.</p>
+
+                            <h3>Your rights</h3>
+                            <p>You can ask for a copy of your data, have it corrected or deleted, restrict how we use it, get it in a machine-readable form, and object to uses based on our legitimate interest. E-mail us from the address of your account, and we'll answer within a month.</p>
+                            <p>You can also complain to the data protection authority where you live or work, or in {{ legal['country'] }}.</p>
+
+                            <h3>Changes</h3>
+                            <p>When this policy changes, so does the date at the top. If a change matters for people with an account, we'll say so in the store's news.</p>
+{% endblock %}

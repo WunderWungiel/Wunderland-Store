@@ -13,7 +13,7 @@ import psycopg
 from . import access, cli, csrf, db, helpers
 from .blueprints import admin, api, auth, client, legacy, qtstore, store, submit
 from .blueprints.api import API_PREFIX, BAD_METHOD_OVERRIDE, error_response as api_error_response, is_api_request
-from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, MAX_UPLOAD_SIZE, config
+from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, LEGAL, MAX_UPLOAD_SIZE, config
 
 # Symbian's browser picks the installer by Content-Type. Python knows these types only from the
 # host's /etc/mime.types, which the Alpine image lacks, so without this they go out as
@@ -124,6 +124,7 @@ def utility_processor():
         og_image_for=helpers.og_image_for,
         google_site_verification=GOOGLE_SITE_VERIFICATION,
         is_admin=access.is_admin,
+        legal=LEGAL,
         # Called by the header for admins only, so other pages don't pay for the query.
         pending_submissions=lambda: db.count_submissions(['pending']),
     )

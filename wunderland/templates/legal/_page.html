@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{#- The frame of the legal pages. A page sets page_title and fills the legal_text block.
+    Change updated when a page's text changes in substance. -#}
+{% set updated = "4 December 2026" %}
+
+{% block title %}{{ page_title }} • Wunderland Store{% endblock %}
+
+{% block header_navigation %}
+{% include 'includes/navigation.html' %}
+{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <br/>
+                    <div class="viewWrapper">
+                        <div class="noaOviTermsOfService">
+                            <h2>{{ page_title }}</h2>
+                            <p><i>Last updated: {{ updated }}</i></p>
+{% block legal_text %}{% endblock %}
+                            <h3>Contact</h3>
+                            <p>
+                                {{ legal['operator'] }}<br/>
+                                {% if legal['address'] %}{{ legal['address']|nl2br }}<br/>{% endif %}
+                                E-mail: <a href="mailto:{{ legal['email'] }}">{{ legal['email'] }}</a>
+                            </p>
+                            <p>
+                                <a href="{{ url_for('store.terms') }}">Terms of use</a> |
+                                <a href="{{ url_for('store.privacy') }}">Privacy policy</a> |
+                                <a href="{{ url_for('store.copyright') }}">Copyright and takedowns</a>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+{% endblock %}
+
+{% block bottom %}
+            <div id="bottom">
+{% include 'includes/bottom_navigation.html' %}
+            </div>
+{% endblock %}

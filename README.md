@@ -15,7 +15,7 @@ docker compose up -d --build
 Before the first start:
 
 - In `.env`, set a real `POSTGRES_PASSWORD`. The other values have working defaults, and each one is explained in the file.
-- In `config.yaml`, set `secret_key` to a long random string and `base_url` to the store's public address. Fill in `email` if you want registration emails to go out. The database settings live only in `.env`.
+- In `config.yaml`, set `secret_key` to a long random string and `base_url` to the store's public address. Fill in `legal` (see [Legal pages](#legal-pages)); the store won't start without it. Fill in `email` if you want registration emails to go out. The database settings live only in `.env`.
 - The app runs as UID 1000, and `content/` (published files, icons, screenshots and news) and `submissions/` (uploads waiting for review) must be writable by that user. Create `submissions/` before the first start, or Docker creates it owned by root. To use another UID, set `APP_UID` and `APP_GID` in `.env`.
 
 The store then listens on `127.0.0.1:8080`, which you can change with `BIND_ADDRESS` and `PORT`. It's meant to sit behind your own reverse proxy (with HTTPS). On the first start, Postgres creates the database from `db/schema.sql`.
@@ -66,12 +66,18 @@ Admins find every item, hidden ones too, under **Published content** in `/admin/
 
 Every change, and every review decision, is logged in the `admin_log` table and shown as History on the item and the submission. A database created before this needs `db/migrations/002_admin_log.sql` (the command is in its header). Edits move the item up the store's "newest" list and count as an update for phones.
 
+## Legal pages
+
+Every footer links to `/terms`, `/privacy` and `/copyright` (`wunderland/templates/legal/`), and every item page has a **Report this item** link that starts an e-mail. They print the `legal` section of `config.yaml`: `operator` (who runs the store), `email` (where notices and requests go), `country` (whose law governs the terms) and, optionally, `address`. The section is required; a `config.yaml` from before it was added needs it filled in before the next start.
+
+The texts describe what the store does, in plain words without technical detail. When you change what the store keeps, change the pages too, and the `updated` date in `legal/_page.html`. They are a starting point, not legal advice.
+
 ## Search engines
 
 `allow_indexing` in `config.yaml` decides what crawlers get:
 
 - `false`: `/robots.txt` is `static/robots.txt`, which disallows everything.
-- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data, the upload and submission pages and the admin area, and points at `/sitemap.xml`, which lists the home page, the news list, every content type and category with content, every visible item (with its screenshots page) and every news post.
+- `true`: `/robots.txt` is generated. It blocks only the JSON API, the Qt store data, the upload and submission pages and the admin area, and points at `/sitemap.xml`, which lists the home page, the news list, the legal pages, every content type and category with content, every visible item (with its screenshots page) and every news post.
 
 The disallowed paths carry the path prefix of `canonical_url`, like the `Sitemap:` line. Crawlers only read `/robots.txt` at the root of the host, so a deployment under a prefix must have the proxy serve it there.
 

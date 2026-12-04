@@ -1,0 +1,41 @@
+{% extends "legal/_page.html" %}
+{% set page_title = "Terms of use" %}
+{% set meta_description = "The terms for using Wunderland Store, an archive of software for classic Nokia phones." %}
+
+{% block legal_text %}
+                            <h3>About the store</h3>
+                            <p>Wunderland Store (the "store") is a non-commercial hobby project run by {{ legal['operator'] }} ("we"). It is an archive of apps, games and themes for classic Nokia phones, kept available after the official stores closed. Nothing here is sold.</p>
+                            <p>The store isn't affiliated with, endorsed by or connected to Nokia, Microsoft or HMD Global. Nokia, Ovi, Symbian and other names and logos belong to their owners; we use them only to say what the store is for.</p>
+                            <p>Using the store means you accept these terms. If you don't, please don't use it.</p>
+
+                            <h3>Downloads</h3>
+                            <p>You can browse and download without an account. Everything is offered as it is: most of it is old software that nobody maintains, and we can't test every file on every phone. Installing software, especially unsigned or self-signed files, is at your own risk. Back up your phone first.</p>
+                            <p>The store is free and comes with no warranty. It may be down at times, and items may change or disappear. As far as the law allows, we aren't liable for any loss or damage from using the store or anything downloaded from it.</p>
+
+                            <h3>Accounts</h3>
+                            <p>An account lets you rate items and upload content. Use a working e-mail address and keep your password to yourself; what is done with your account is your responsibility. If you are under 16, ask a parent or guardian before you register.</p>
+                            <p>You can ask us to delete your account at any time (see the <a href="{{ url_for('store.privacy') }}">privacy policy</a>). We may suspend or delete an account that breaks these terms.</p>
+
+                            <h3>Uploading</h3>
+                            <p>Only upload what you're allowed to share. You keep whatever rights you have in it, and you let us store it, check it, publish it in the store and its device clients, and show its name, description, icon and screenshots, for as long as it stays here.</p>
+                            <p>A person reviews every upload before it appears, and may decline it or fix its description. Don't upload:</p>
+                            <ul>
+                                <li>malware, or software that hides what it really does;</li>
+                                <li>anything we have taken down at a rights holder's request;</li>
+                                <li>illegal content, or content meant to harm or harass people;</li>
+                                <li>other people's personal data.</li>
+                            </ul>
+                            <p>We may remove something you uploaded later, for example when its rights holder asks us to (see <a href="{{ url_for('store.copyright') }}">Copyright and takedowns</a>). If we do, we tell you why. We may close accounts that keep uploading things we've had to take down.</p>
+
+                            <h3>Ratings</h3>
+                            <p>Rate items honestly. Ratings are shown only as an average for each item.</p>
+
+                            <h3>Reporting a problem</h3>
+                            <p>To report anything in the store that you think is illegal, infringes your rights or breaks these terms, e-mail <a href="mailto:{{ legal['email'] }}">{{ legal['email'] }}</a>. Every item page has a "Report this item" link that starts the e-mail for you. A person reads every report; nothing is removed automatically. If we remove your content or close your account, you can reply and ask us to reconsider.</p>
+
+                            <h3>Changes</h3>
+                            <p>We may change these terms; the date at the top shows the last change. If a change matters for people with an account, we'll say so in the store's news.</p>
+
+                            <h3>Law</h3>
+                            <p>These terms are governed by the law of {{ legal['country'] }}. If you are a consumer, you keep the protection the law of your own country gives you.</p>
+{% endblock %}

@@ -47,6 +47,7 @@ def item(content_id):
 
     item['size'] = helpers.get_file_size(item)
     helpers.add_page_urls(item)
+    item['report_url'] = helpers.report_mailto(item)
 
     platform_id = session.get('platform_id')
     recommended, _ = db.get_content(
@@ -259,6 +260,8 @@ def sitemap():
 
     add('store.root')
     add('store.news_list')
+    for endpoint in ('store.terms', 'store.privacy', 'store.copyright'):
+        add(endpoint)
 
     categories = db.get_categories(only_with_content=True)
     # Every item has a category, so a type with no listed category has no visible items,
@@ -290,6 +293,23 @@ def sitemap():
     xml = ET.tostring(urlset, encoding='utf-8', xml_declaration=True)
 
     return Response(xml, mimetype='application/xml')
+
+
+# The legal pages (templates/legal/). Their contact details come from the legal section of the config.
+
+@store.route("/terms")
+def terms():
+    return render_template("legal/terms.html")
+
+
+@store.route("/privacy")
+def privacy():
+    return render_template("legal/privacy.html")
+
+
+@store.route("/copyright")
+def copyright():
+    return render_template("legal/copyright.html")
 
 
 @store.route("/news/<int:news_id>")
