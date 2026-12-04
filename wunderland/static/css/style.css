@@ -113,6 +113,28 @@ table.details td {
     vertical-align: top;
 }
 
+/* global-min.css strips list markers; bring them back for lists of text */
+.noaOviTermsOfService ul,
+.missing ul,
+ul.history {
+    list-style: disc;
+}
+
+.noaOviTermsOfService ol {
+    list-style: decimal;
+}
+
+.noaOviTermsOfService ul,
+.noaOviTermsOfService ol {
+    margin: 0 0 10px;
+    padding-left: 20px;
+}
+
+.missing ul {
+    margin: 4px 0;
+    padding-left: 20px;
+}
+
 ul.history {
     margin: 4px 0;
     padding-left: 16px;
