@@ -344,7 +344,11 @@ What [`GET /content/{id}`](#get-contentid) returns: every summary field, plus:
 | `uid` | string or `null` | The Symbian UID of the installed app, as `0x` plus 8 hex digits (`0x2001C3A2`). Compare case-insensitively. |
 | `screenshots` | list | `[{"url": string}]`, JPEG, in display order. Objects so that more fields (size) can be added. |
 | `addon` | object or `null` | Extra notes and/or an extra file. `null` when there's neither. Inside it, `text` (string or `null`) and `url` (string or `null`) can each be `null`. |
-| `links` | object | The summary's `self` and `web`, plus `related` and `rating` (the item's sub-resources). |
+| `links` | object | The summary's `self` and `web`, plus `related` and `rating` (the item's sub-resources) and `report`. |
+
+`links.report` is a `mailto:` URL, not an HTTP one: an email to the store's legal contact, with the item named in
+the subject and its web page in the body, as the web store's "Report this item" link. Offer it on the item screen
+for reporting an infringing or broken item; a client that can't send email can show the address after `mailto:`.
 
 ### Rating
 
@@ -491,12 +495,15 @@ reachable.
       "clients": "http://ovi.wunderwungiel.pl/api/v1/clients",
       "content": "http://ovi.wunderwungiel.pl/api/v1/content",
       "content_types": "http://ovi.wunderwungiel.pl/api/v1/content-types",
+      "copyright": "http://ovi.wunderwungiel.pl/copyright",
       "latest": "http://ovi.wunderwungiel.pl/api/v1/content?sort=created_at",
       "me": "http://ovi.wunderwungiel.pl/api/v1/me",
       "my_ratings": "http://ovi.wunderwungiel.pl/api/v1/me/ratings",
       "news": "http://ovi.wunderwungiel.pl/api/v1/news",
       "platforms": "http://ovi.wunderwungiel.pl/api/v1/platforms",
+      "privacy": "http://ovi.wunderwungiel.pl/privacy",
       "register": "http://ovi.wunderwungiel.pl/api/v1/auth/register",
+      "terms": "http://ovi.wunderwungiel.pl/terms",
       "token": "http://ovi.wunderwungiel.pl/api/v1/auth/token",
       "web": "http://ovi.wunderwungiel.pl/home"
     },
@@ -512,6 +519,10 @@ reachable.
 - `server_time` is the server's clock. Old phones often have the wrong date; compare it with the device clock before
   showing "updated 3 days ago" or building an `updated_since` value.
 - `links` may gain entries as endpoints are added.
+- `links.terms`, `links.privacy` and `links.copyright` are the web store's terms of use, privacy policy and
+  copyright (takedown) pages. They are web pages, not API resources: open them in the browser. A client that offers
+  [registration](#post-authregister) links to the first two there, and a client should link to all three from an
+  "About" or settings screen.
 - `links.latest` is the newest content of every type, newest first: what the web store shows on its home page, and
   the suggested home screen for clients. Add `&platform=` to it (see [Platform filter](#platform-filter)) and
   `&page=` to page through it.
@@ -671,6 +682,7 @@ doesn't, nor does a `GET` with an admin's token.
     "links": {
       "rating": "http://ovi.wunderwungiel.pl/api/v1/content/128/rating",
       "related": "http://ovi.wunderwungiel.pl/api/v1/content/128/related",
+      "report": "mailto:legal@example.com?subject=Report%3A%20item%20128%2C%20Handy%20Notes&body=Item%20page%3A%20https%3A%2F%2Fovi.wunderwungiel.pl%2Fitem%2F128%0A%0AWhat%20is%20wrong%20with%20it%2C%20and%20who%20you%20are%20%28if%20you%20hold%20rights%20in%20it%29%3A%0A",
       "self": "http://ovi.wunderwungiel.pl/api/v1/content/128",
       "web": "http://ovi.wunderwungiel.pl/item/128"
     },
@@ -986,6 +998,10 @@ UTF-8, and the email a valid address (stored trimmed and lowercase).
   }
 }
 ```
+
+Before sending it, show the same notice as the web store's form, with `links.terms` and `links.privacy` from
+[`GET /`](#get-) as links: "By registering you accept the terms of use. The privacy policy says what we keep about
+you." Registering through the API means accepting the terms just as on the web.
 
 There is no token yet: the user opens the link in the email (a web page) to confirm the account, then logs in. An
 account not confirmed within 24 hours is deleted, and the user can register again.

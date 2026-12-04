@@ -11,7 +11,7 @@ import os
 from datetime import timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from .helpers import external_url_for, get_download_url, get_file_size
+from .helpers import external_url_for, get_download_url, get_file_size, report_mailto
 
 API_ENDPOINTS = {
     'content': 'api.content_item',
@@ -168,6 +168,8 @@ def content_detail(item):
     data['links'].update({
         'related': external_url_for(API_ENDPOINTS['related'], content_id=item['id']),
         'rating': external_url_for(API_ENDPOINTS['rating'], content_id=item['id']),
+        # A mailto: link to the legal contact, as the web item page's "Report this item".
+        'report': report_mailto(item),
     })
     return data
 

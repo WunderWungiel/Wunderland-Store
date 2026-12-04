@@ -460,6 +460,10 @@ def index():
             'me': external_url_for('api.me'),
             'my_ratings': external_url_for('api.me_ratings'),
             'web': external_url_for('store.root'),
+            # Web pages. A client that registers users shows the terms and privacy links first.
+            'terms': external_url_for('store.terms'),
+            'privacy': external_url_for('store.privacy'),
+            'copyright': external_url_for('store.copyright'),
         },
     })
 
