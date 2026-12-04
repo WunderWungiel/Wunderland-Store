@@ -830,11 +830,15 @@ def create_api_token(user_id, device_name):
 
 
 def get_api_token_user(token):
-    """The user a live token belongs to, with token_id, last_used_at and expires_at; None if unknown or expired."""
+    """The user a live token belongs to, with token_id, last_used_at and expires_at; None if unknown or expired.
+
+    touch_due says the token was last used over an hour ago, so touch_api_token() should push its expiry.
+    """
     with _cursor() as cursor:
         cursor.execute("""
             SELECT users.id, users.username, users.email, users.role, users.created_at,
-                   api_tokens.id AS token_id, api_tokens.last_used_at, api_tokens.expires_at
+                   api_tokens.id AS token_id, api_tokens.last_used_at, api_tokens.expires_at,
+                   api_tokens.last_used_at < now() - interval '1 hour' AS touch_due
             FROM api_tokens JOIN users ON users.id = api_tokens.user_id
             WHERE api_tokens.token_hash = %s AND api_tokens.expires_at > now()
         """, (hash_token(token),))

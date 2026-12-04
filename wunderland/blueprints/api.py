@@ -1,9 +1,10 @@
+import functools
 import math
 import os
 import re
 from datetime import datetime, timezone
 
-from flask import Blueprint, current_app, jsonify, redirect, request
+from flask import Blueprint, current_app, g, jsonify, redirect, request
 from werkzeug.exceptions import HTTPException
 
 from .. import api_format as fmt
@@ -11,8 +12,9 @@ from .. import db
 from ..config import config
 from ..helpers import external_url_for, get_download_url, get_file_path, to_version
 
-# JSON API for native clients, registered under /api/v1. It is stateless: no
-# cookie session, no session token lookup and no CSRF check (see app.py).
+# JSON API for native clients, registered under /api/v1. It never uses the cookie
+# session (see app.py): a user is known only from a Bearer token in Authorization,
+# so there is no CSRF check either.
 api = Blueprint('api', __name__)
 
 # Requests are recognised by path rather than blueprint, because unknown /api/ URLs
@@ -77,6 +79,69 @@ ERROR_CODES = {
 }
 
 
+def invalid_token():
+    error = api_error(401, 'invalid_token', "the token is unknown, expired or revoked, or not a Bearer token")
+    error.response.headers['WWW-Authenticate'] = 'Bearer error="invalid_token"'
+    return error
+
+
+def unauthorized():
+    error = api_error(401, 'unauthorized', "this endpoint needs a token")
+    error.response.headers['WWW-Authenticate'] = 'Bearer'
+    return error
+
+
+# Set by the method-override wrapper in app.py on a POST whose X-HTTP-Method-Override
+# isn't PUT or DELETE. Reported here, so the error is the JSON envelope.
+BAD_METHOD_OVERRIDE = 'wunderland.bad_method_override'
+
+
+@api.before_app_request
+def check_method_override():
+    # App-wide, like finalize_response, and before routing errors are raised, so a bad
+    # override is a 400 even where the URL or the method doesn't exist.
+    if is_api_request() and BAD_METHOD_OVERRIDE in request.environ:
+        raise api_error(400, 'bad_request', "X-HTTP-Method-Override must be PUT or DELETE")
+
+
+@api.before_request
+def load_token():
+    """Set g.user and g.api_token_id from Authorization: Bearer <token>, or None without the header.
+
+    A header that isn't a live Bearer token is an error rather than anonymous access, so a
+    client never shows "logged in" to a server that treats it as a guest.
+    """
+    g.user = None
+    g.api_token_id = None
+    header = request.headers.get('Authorization')
+    if header is None:
+        return
+
+    scheme, _, token = header.strip().partition(' ')
+    token = token.strip()
+    if scheme.lower() != 'bearer' or not token:
+        raise invalid_token()
+    user = db.get_api_token_user(token)
+    if user is None:
+        raise invalid_token()
+
+    # Written at most once an hour, so reads don't all turn into writes.
+    if user.pop('touch_due'):
+        user['expires_at'] = db.touch_api_token(user['token_id']) or user['expires_at']
+    g.user = user
+    g.api_token_id = user['token_id']
+
+
+def token_required(view):
+    """401 unauthorized for a request without a token. Put it under @api.route(...)."""
+    @functools.wraps(view)
+    def wrapped(*args, **kwargs):
+        if g.get('user') is None:
+            raise unauthorized()
+        return view(*args, **kwargs)
+    return wrapped
+
+
 def error_response(e):
     """Turn any HTTPException raised under /api/ into the JSON error envelope.
 
@@ -122,12 +187,20 @@ def finalize_response(response):
     if response.mimetype == 'application/json':
         response.content_type = 'application/json; charset=utf-8'
 
-    if response.status_code == 200:
-        view = current_app.view_functions.get(request.endpoint)
-        response.headers['Cache-Control'] = getattr(view, 'cache_control', DEFAULT_CACHE)
-    else:
+    if response.status_code != 200:
         # Errors and redirects (downloads) may change at any time.
         response.headers['Cache-Control'] = 'no-store'
+    elif g.get('api_token_id') is not None:
+        # The answer may depend on the user (their rating, /me): never for a shared cache.
+        response.headers['Cache-Control'] = 'private, no-cache'
+    else:
+        view = current_app.view_functions.get(request.endpoint)
+        response.headers['Cache-Control'] = getattr(view, 'cache_control', DEFAULT_CACHE)
+    response.vary.add('Authorization')
+
+    # Every 401 says which scheme to use, whatever raised it.
+    if response.status_code == 401 and 'WWW-Authenticate' not in response.headers:
+        response.headers['WWW-Authenticate'] = 'Bearer'
 
     return response
 
@@ -291,6 +364,22 @@ def parse_uid():
     if not UID.fullmatch(value):
         raise invalid_parameter('uid', "uid must be 0x plus 8 hex digits, e.g. 0x2001C3A2")
     return value
+
+
+JSON_BODY_MAX = 16 * 1024
+
+
+def parse_json_body(max_size=JSON_BODY_MAX):
+    """Return the request body as a dict: it must be a JSON object, else bad_request; 413 over max_size bytes.
+
+    Any Content-Type is accepted: some device HTTP stacks can't set it. Report a bad field
+    with invalid_parameter(<field name>, ...).
+    """
+    request.max_content_length = max_size
+    body = request.get_json(force=True, silent=True)
+    if not isinstance(body, dict):
+        raise api_error(400, 'bad_request', 'the body must be a JSON object')
+    return body
 
 
 def not_found(what):
@@ -564,10 +653,8 @@ def parse_updates_body():
     entries, is a bad_request; one bad field is an invalid_parameter named by its path,
     e.g. installed[3].version, with 0-based indexes.
     """
-    request.max_content_length = UPDATES_BODY_MAX
-    # Any Content-Type: some device HTTP stacks can't set it.
-    body = request.get_json(force=True, silent=True)
-    if not isinstance(body, dict) or not isinstance(body.get('installed'), list):
+    body = parse_json_body(UPDATES_BODY_MAX)
+    if not isinstance(body.get('installed'), list):
         raise api_error(400, 'bad_request', 'the body must be a JSON object with an "installed" list')
     installed = body['installed']
     if len(installed) > UPDATES_MAX:

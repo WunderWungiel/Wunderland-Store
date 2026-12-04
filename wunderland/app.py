@@ -12,7 +12,7 @@ import psycopg
 
 from . import access, cli, csrf, db, helpers
 from .blueprints import admin, api, auth, client, legacy, qtstore, store, submit
-from .blueprints.api import error_response as api_error_response, is_api_request
+from .blueprints.api import API_PREFIX, BAD_METHOD_OVERRIDE, error_response as api_error_response, is_api_request
 from .config import CONTENT_DIR, GOOGLE_SITE_VERIFICATION, MAX_UPLOAD_SIZE, config
 
 # Symbian's browser picks the installer by Content-Type. Python knows these types only from the
@@ -46,8 +46,32 @@ app.register_blueprint(store)
 app.register_blueprint(submit)
 app.register_blueprint(qtstore)
 
+
+class MethodOverride:
+    """Handle POST /api/... with X-HTTP-Method-Override: PUT or DELETE as that method.
+
+    Some device HTTP stacks and operator proxies drop PUT and DELETE. This has to happen
+    before Flask matches the URL rule by method, so it rewrites the WSGI environ. Any other
+    value is marked for api.check_method_override, which answers 400.
+    """
+    METHODS = ('PUT', 'DELETE')
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+
+    def __call__(self, environ, start_response):
+        override = environ.get('HTTP_X_HTTP_METHOD_OVERRIDE')
+        if (override is not None and environ.get('REQUEST_METHOD') == 'POST'
+                and environ.get('PATH_INFO', '').startswith(API_PREFIX)):
+            if override.strip() in self.METHODS:
+                environ['REQUEST_METHOD'] = override.strip()
+            else:
+                environ[BAD_METHOD_OVERRIDE] = override
+        return self.wsgi_app(environ, start_response)
+
+
 app.wsgi_app = ProxyFix(
-    app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1
+    MethodOverride(app.wsgi_app), x_for=1, x_proto=1, x_host=1, x_prefix=1
 )
 
 atexit.register(db.pool.close)
@@ -112,7 +136,7 @@ SESSIONLESS_ENDPOINTS = FILE_ENDPOINTS + ('healthz', 'robots', 'store.sitemap')
 
 
 def is_sessionless():
-    # The JSON API is stateless: it neither reads nor sets the cookie session.
+    # The JSON API neither reads nor sets the cookie session; it loads users from Bearer tokens.
     return request.endpoint in SESSIONLESS_ENDPOINTS or is_api_request()
 
 

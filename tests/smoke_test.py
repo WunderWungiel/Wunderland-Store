@@ -19,6 +19,7 @@ than the repo root's config.yaml.
 Exit status is 0 when every check passes and 1 otherwise.
 """
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -31,6 +32,9 @@ from datetime import timedelta
 from unittest import mock
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
+
+from flask import g
+from werkzeug.exceptions import HTTPException
 
 from wunderland import db, editing, helpers
 from wunderland.app import app
@@ -174,13 +178,16 @@ class Runner:
         self.count = 0
 
     def check(self, client, method, path, status, contains=None, xml=False, location=None, data=None, lacks=None,
-              api=False, headers=None, json_body=None):
-        """Request path and compare the response; returns the response, or None if the request raised."""
+              api=False, headers=None, json_body=None, request_headers=None):
+        """Request path and compare the response; returns the response, or None if the request raised.
+
+        headers are the response headers expected; request_headers are sent with the request.
+        """
         self.count += 1
         label = f"{method} {path}"
         response = None
         try:
-            response = client.open(path, method=method, data=data, json=json_body)
+            response = client.open(path, method=method, data=data, json=json_body, headers=request_headers)
             body = response.get_data()
             problems = []
             if response.status_code != status:
@@ -1130,6 +1137,101 @@ def run_rating_timestamp_checks(run, ids):
         execute(cursor, "DELETE FROM ratings WHERE content_id = %s AND user_id = %s", (content_id, user_id))
 
 
+def bearer(token):
+    return {'Authorization': f'Bearer {token}'}
+
+
+def run_api_plumbing_checks(run, ids):
+    """Bearer tokens, token_required, the method override and the cache headers of the JSON API."""
+    # wunderland.blueprints re-exports the blueprint under the module's name.
+    api_module = importlib.import_module('wunderland.blueprints.api')
+
+    token, row = db.create_api_token(ids['user_id'], "Plumbing")
+    platforms = '/api/v1/platforms'
+    with app.test_client() as client:
+        # No header: anonymous, and the response says it varies by Authorization.
+        response = run.check(client, 'GET', platforms, 200, api=True,
+                             headers={'Cache-Control': 'public, max-age=3600'})
+        run.verify("every API response varies by Authorization", lambda: (
+            'Authorization' in response.vary) or response.headers.get('Vary'))
+        # A valid token: private, and never cached by a shared cache.
+        response = run.check(client, 'GET', platforms, 200, api=True, request_headers=bearer(token),
+                             headers={'Cache-Control': 'private, no-cache'})
+        run.verify("a response to a token varies by Authorization", lambda: (
+            'Authorization' in response.vary) or response.headers.get('Vary'))
+        # A bad token or another scheme is refused, never served as anonymous.
+        for header in ('Bearer garbage', 'Basic c21va2U6c21va2U=', 'Bearer', token, f'Bearer {token}x'):
+            run.check(client, 'GET', platforms, 401, api=True, request_headers={'Authorization': header},
+                      contains='"code":"invalid_token"', headers={
+                          'WWW-Authenticate': 'Bearer error="invalid_token"', 'Cache-Control': 'no-store'})
+        run.check(client, 'GET', '/api/v1/content/999999', 401, api=True, request_headers=bearer('garbage'),
+                  contains='"invalid_token"')
+
+        # The expiry slides on use, but the row is written at most once an hour.
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE api_tokens SET last_used_at = now() - interval '10 minutes', "
+                            "expires_at = now() + interval '1 day' WHERE id = %s", (row['id'],))
+        run.check(client, 'GET', platforms, 200, api=True, request_headers=bearer(token))
+        run.verify("a token used in the last hour isn't written again", lambda: (
+            api_token_row(row['id'])['left'] < timedelta(days=2)) or api_token_row(row['id']))
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE api_tokens SET last_used_at = now() - interval '61 minutes' WHERE id = %s",
+                    (row['id'],))
+        run.check(client, 'GET', platforms, 200, api=True, request_headers=bearer(token))
+        run.verify("a token last used over an hour ago gets 90 days again", lambda: (
+            api_token_row(row['id'])['left'] > timedelta(days=89)) or api_token_row(row['id']))
+
+        # The method override: POST + X-HTTP-Method-Override: PUT or DELETE is handled as that method.
+        updates = '/api/v1/updates'
+        run.check(client, 'POST', updates, 405, api=True, json_body={'installed': []},
+                  request_headers={'X-HTTP-Method-Override': 'DELETE'}, contains='"method_not_allowed"')
+        run.check(client, 'POST', updates, 405, api=True, json_body={'installed': []},
+                  request_headers={'X-HTTP-Method-Override': 'PUT'}, contains='"method_not_allowed"')
+        for value in ('PATCH', 'GET', 'delete', ''):
+            run.check(client, 'POST', updates, 400, api=True, json_body={'installed': []},
+                      request_headers={'X-HTTP-Method-Override': value}, contains='"code":"bad_request"')
+        # Only on POST, and only under /api/.
+        run.check(client, 'GET', platforms, 200, api=True, request_headers={'X-HTTP-Method-Override': 'DELETE'})
+        run.check(client, 'GET', '/api/v1/', 200, api=True, request_headers={'X-HTTP-Method-Override': 'PATCH'})
+
+    def token_required_refuses():
+        view = api_module.token_required(lambda: 'reached')
+        with app.test_request_context('/api/v1/'):
+            g.user = None
+            try:
+                view()
+            except api_module.ApiError as error:
+                response = error.get_response()
+                body = json.loads(response.get_data())
+                return (response.status_code == 401 and body['error']['code'] == 'unauthorized'
+                        and response.headers.get('WWW-Authenticate') == 'Bearer') or (response.status_code, body)
+            return "the view ran without a token"
+    run.verify("token_required answers 401 unauthorized without a token", token_required_refuses)
+
+    def token_required_passes():
+        view = api_module.token_required(lambda: 'reached')
+        with app.test_request_context('/api/v1/'):
+            g.user = {'id': ids['user_id']}
+            return view() == 'reached' or "the view didn't run"
+    run.verify("token_required lets a token through", token_required_passes)
+
+    def json_body(data, max_size=None):
+        with app.test_request_context('/api/v1/', method='POST', data=data):
+            try:
+                return api_module.parse_json_body(**({'max_size': max_size} if max_size else {}))
+            except HTTPException as error:
+                return error.code, json.loads(api_module.error_response(error).get_data())['error']['code']
+    run.verify("parse_json_body takes a JSON object with any Content-Type", lambda: (
+        json_body('{"a": 1}') == {'a': 1}) or json_body('{"a": 1}'))
+    run.verify("parse_json_body refuses what isn't a JSON object", lambda: (
+        json_body('[1]') == (400, 'bad_request') and json_body('nope') == (400, 'bad_request')
+        and json_body('') == (400, 'bad_request')) or (json_body('[1]'), json_body('nope'), json_body('')))
+    run.verify("parse_json_body refuses a body over 16 KiB", lambda: (
+        json_body('{"a": "' + 'x' * 17000 + '"}') == (413, 'payload_too_large')) or "accepted")
+
+    db.revoke_api_token(row['id'], ids['user_id'])
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -1441,6 +1543,7 @@ def run_checks(ids):
 
     run_api_token_db_checks(run, ids)
     run_rating_timestamp_checks(run, ids)
+    run_api_plumbing_checks(run, ids)
     run_submission_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
