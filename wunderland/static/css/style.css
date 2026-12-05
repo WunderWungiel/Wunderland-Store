@@ -59,6 +59,11 @@ a.linkButton:hover {
     text-decoration: none;
 }
 
+/* A message right above a login or account form: the alert's margin is gap enough. */
+.alert + #views .authForm {
+    padding-top: 0;
+}
+
 .alert-warning {
     color: #b36b00;
 }
