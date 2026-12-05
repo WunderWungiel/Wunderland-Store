@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from flask import Blueprint, g, request, session, flash, render_template, redirect, url_for
+from flask import Blueprint, g, request, session, flash, make_response, render_template, redirect, url_for
 
 from .. import accounts, csrf, db, helpers
 from ..access import safe_next
@@ -94,6 +94,63 @@ def confirm(token):
         flash("You have confirmed your account. Thanks!", "success")
 
     return render_template("auth/confirm.html")
+
+
+RESET_REQUESTED = ("If an account with that e-mail address exists, we've sent it a link to reset the password. "
+                   "It works for an hour.")
+
+
+@auth.route("/forgot_password", methods=['GET', 'POST'])
+def forgot_password():
+
+    if g.user:
+        return redirect(url_for('.profile'))
+
+    if request.method == 'GET':
+        return render_template("auth/forgot_password.html")
+
+    email = request.form.get('email', '')
+    if not accounts.normalize_email(email):
+        flash(accounts.MISSING, "danger")
+        return redirect(url_for('.forgot_password'))
+
+    # The same answer whether or not a mail went out.
+    accounts.request_password_reset(
+        email, lambda token: helpers.external_url_for('auth.reset_password', token=token))
+    flash(RESET_REQUESTED, "success")
+    return redirect(url_for('.login'))
+
+
+@auth.route("/reset_password/<token>", methods=['GET', 'POST'])
+def reset_password(token):
+
+    if not db.password_reset_valid(token):
+        flash("The password reset link is invalid or has expired. You can ask for a new one.", "danger")
+        return redirect(url_for('.forgot_password'))
+
+    if request.method == 'POST':
+        new_password = request.form.get('new_password')
+        if not new_password:
+            flash(accounts.MISSING, "danger")
+        elif accounts.password_too_long(new_password):
+            flash(accounts.PASSWORD_TOO_LONG, "danger")
+        elif new_password != request.form.get('new_password_confirm'):
+            flash("Passwords don't match!", "danger")
+        elif db.reset_password(token, new_password) is None:
+            # Used or expired since the check above.
+            flash("The password reset link is invalid or has expired. You can ask for a new one.", "danger")
+            return redirect(url_for('.forgot_password'))
+        else:
+            # Every session of the account is gone, this browser's too.
+            session.pop('token', None)
+            flash("Password changed! Log in with your new password.", "success")
+            return redirect(url_for('.login'))
+        return redirect(url_for('.reset_password', token=token))
+
+    response = make_response(render_template("auth/reset_password.html", token=token))
+    # The token is in the URL: don't hand it to other sites in Referer.
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 @auth.route("/change_password", methods=['POST'])

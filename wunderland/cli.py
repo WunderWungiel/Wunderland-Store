@@ -13,16 +13,17 @@ logger = logging.getLogger(__name__)
 
 @click.command()
 def clean():
-    """Delete expired unconfirmed users, expired sessions and API tokens, old or orphaned staged submission files,
-    and temp files a crash left in the content directory."""
+    """Delete expired unconfirmed users, sessions, API tokens and password reset links, old or orphaned staged
+    submission files, and temp files a crash left in the content directory."""
     with db.pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute("DELETE FROM users WHERE confirmation_token_expires_at < NOW()")
             users = cursor.rowcount
     sessions = db.delete_expired_sessions()
     api_tokens = db.delete_expired_api_tokens()
-    logger.info("Deleted %d expired unconfirmed users, %d expired sessions and %d expired API tokens",
-                users, sessions, api_tokens)
+    resets = db.delete_expired_password_resets()
+    logger.info("Deleted %d expired unconfirmed users, %d expired sessions, %d expired API tokens "
+                "and %d expired password reset links", users, sessions, api_tokens, resets)
 
     drafts = db.delete_stale_drafts(setting('draft_retention_days'))
     for submission_id in drafts:

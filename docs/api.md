@@ -68,7 +68,8 @@ Authorization: Bearer 6hT0yC1n0Q4m9rK2vS8xZ3pL5wE7aB1dF0gH2jK4lM6
   launch stays logged in for as long as it's used. There is no refresh token.
 - A token ends when the user logs out ([`DELETE /auth/token`](#delete-authtoken)), revokes it in the list of their
   devices ([`/me/tokens`](#get-metokens)), or changes the password (on the web or through the API), which ends every
-  other token and web login of the account.
+  other token and web login of the account. [Resetting a forgotten password](#post-authpassword-reset) ends all of
+  them.
 - Tokens are opaque strings. Store them as they come and don't parse them.
 - **Plain HTTP carries the token in the clear**, like any password sent that way. Use HTTPS where the device can.
 
@@ -146,7 +147,7 @@ Each response carries a `Cache-Control` header:
 | Responses | `Cache-Control` |
 |---|---|
 | `/content-types`, `/platforms`, `/categories` and their single items | `public, max-age=3600` |
-| `/content/{id}/related` (random order), `POST /updates`, `POST /auth/token`, `POST /auth/register` and `POST /me/password` | `no-store` |
+| `/content/{id}/related` (random order), `POST /updates`, `POST /auth/token`, `POST /auth/register`, `POST /auth/password-reset` and `POST /me/password` | `no-store` |
 | Errors and redirects | `no-store` |
 | Everything else (`/`, content lists and items, ratings, news, clients, legacy lookups) | `no-cache` |
 | Any other `200` to a request with a token | `private, no-cache` |
@@ -469,6 +470,7 @@ after login.
 | POST | [`/auth/token`](#post-authtoken) | Log in: get a token |
 | DELETE | [`/auth/token`](#delete-authtoken) | Log out (token) |
 | POST | [`/auth/register`](#post-authregister) | Create an account |
+| POST | [`/auth/password-reset`](#post-authpassword-reset) | Forgot password: mail a reset link |
 | GET | [`/me`](#get-me) | Your account (token) |
 | POST | [`/me/password`](#post-mepassword) | Change your password (token) |
 | GET | [`/me/tokens`](#get-metokens), DELETE `/me/tokens/{id}` | The devices you're logged in on (token) |
@@ -500,6 +502,7 @@ reachable.
       "me": "http://ovi.wunderwungiel.pl/api/v1/me",
       "my_ratings": "http://ovi.wunderwungiel.pl/api/v1/me/ratings",
       "news": "http://ovi.wunderwungiel.pl/api/v1/news",
+      "password_reset": "http://ovi.wunderwungiel.pl/api/v1/auth/password-reset",
       "platforms": "http://ovi.wunderwungiel.pl/api/v1/platforms",
       "privacy": "http://ovi.wunderwungiel.pl/privacy",
       "register": "http://ovi.wunderwungiel.pl/api/v1/auth/register",
@@ -1011,6 +1014,26 @@ account not confirmed within 24 hours is deleted, and the user can register agai
 | 400 | `invalid_parameter` | A field is missing, not a string, or breaks a rule; `details.parameter` names it. For a broken rule, `message` is the web store's explanation. |
 | 409 | `conflict` | The email or the username is taken; `details.field` says which. |
 | 503 | `mail_unavailable` | The email couldn't be sent. No account was created; try again later. |
+
+### `POST /auth/password-reset`
+
+For "Forgot password?". Mails a link to choose a new password. Body:
+
+```json
+{"email": "nokiafan@example.com"}
+```
+
+The email is trimmed and compared lowercase. Answers `{"data": {"requested": true}}`, the same whether or not the
+email belongs to an account, so it doesn't tell strangers who is registered. Tell the user: "If an account with that
+e-mail address exists, we've sent it a link to reset the password."
+
+Only a confirmed account gets the email. The link is a web page that works once, for an hour; asking again replaces
+it, but no new email goes out within five minutes of the last one. Choosing the new password there logs the account
+out everywhere, so every token of the account stops working (`401 invalid_token`) and the user logs in again.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid_parameter` | `email` is missing, blank or not a string. |
 
 ### `GET /me`
 

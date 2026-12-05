@@ -26,7 +26,9 @@
 
                                     <label for="password" id="password_label">Password: <span class="required" id="password_required">*</span></label>
                                     <input type="password" id="password" name="password" size="15" style="width: 63%; max-width: 300px;" title="" />
-                                    
+                                    <br/>
+                                    <a href="{{ url_for('auth.forgot_password') }}">Forgot password?</a>
+
                                     <br/><br/>
                                     
                                     <input type="submit" id="loginBtn" value="Login" />

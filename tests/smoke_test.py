@@ -23,6 +23,7 @@ import importlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,8 @@ from wunderland.config import CONTENT_DIR, config
 TABLES = [
     'admin_log', 'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
     'submission_files', 'submission_platforms', 'submissions',
-    'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'api_tokens', 'users',
+    'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'api_tokens', 'password_resets',
+    'users',
 ]
 
 TITLE = "Smoke Test App"
@@ -1398,6 +1400,155 @@ def run_registration_checks(run):
         run.verify("accounts.send_confirmation deletes the user when the mail fails", mail_failed)
 
 
+RESET_EMAIL = "smoke-reset@example.com"
+RESET_LINK = re.compile(r"/reset_password/([A-Za-z0-9_-]+)")
+
+
+def reset_rows(user_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT token_hash, expires_at - now() AS left FROM password_resets WHERE user_id = %s",
+                       (user_id,))
+        return cursor.fetchall()
+
+
+def backdate_resets(user_id, created=None, expires=None):
+    """Move user_id's reset links back in time: created_at by created, expires_at by expires."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE password_resets SET created_at = created_at - %s, expires_at = expires_at - %s "
+                "WHERE user_id = %s", (created or timedelta(0), expires or timedelta(0), user_id))
+
+
+def mailed_token(send):
+    """The token of the reset link in the last stubbed mail, or None."""
+    match = RESET_LINK.search(send.call_args.args[1]) if send.called else None
+    return match.group(1) if match else None
+
+
+def run_password_reset_checks(run):
+    """Forgot password on the web and through the API; mail is stubbed."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        user_id = execute(cursor, """
+            INSERT INTO users (email, password, confirmed, username) VALUES (%s, %s, true, 'smokereset1')
+            RETURNING id""", (RESET_EMAIL, db.generate_password(USER_PASSWORD)))['id']
+    unconfirmed = db.register('smoke-reset-new@example.com', USER_PASSWORD, 'smokeresetnew')
+    forgot = '/forgot_password'
+    requested = "If an account with that e-mail address exists"
+
+    def ask(client, email, status=302, location='/login'):
+        if csrf_token(client) is None:
+            client.get(forgot)  # a fresh client has no CSRF token yet
+        run.check(client, 'POST', forgot, status, location=location,
+                  data={'email': email, 'csrf_token': csrf_token(client)})
+
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email') as send:
+        run.check(client, 'GET', '/login', 200, contains=['href="/forgot_password"', 'Forgot password?'])
+        run.check(client, 'GET', forgot, 200, contains='name="email"')
+        ask(client, '  ', location=forgot)
+        run.check(client, 'GET', forgot, 200, contains='Fill in the form!')
+        # Unknown and unconfirmed emails get the same answer, and no mail.
+        for email in ('nobody@example.com', 'smoke-reset-new@example.com'):
+            ask(client, email)
+            run.check(client, 'GET', '/login', 200, contains=requested)
+        run.verify("no reset mail for an unknown or unconfirmed email", lambda: (
+            not send.called and not reset_rows(unconfirmed['id'])) or send.call_args_list)
+
+        # The email is trimmed and lowercased; the link goes to the account's address.
+        ask(client, '  SMOKE-Reset@example.com ')
+        run.check(client, 'GET', '/login', 200, contains=requested)
+        token = mailed_token(send)
+        rows = reset_rows(user_id)
+        run.verify("a confirmed account gets a one-hour link, stored as its hash", lambda: bool(
+            send.call_count == 1 and send.call_args.args[3] == RESET_EMAIL and token
+            and 'smokereset1' in send.call_args.args[1] and len(rows) == 1
+            and bytes(rows[0]['token_hash']) == db.hash_token(token)
+            and timedelta(minutes=59) < rows[0]['left'] <= timedelta(hours=1)) or (send.call_args, rows))
+
+        # Asking again within five minutes sends nothing and keeps the link.
+        ask(client, RESET_EMAIL)
+        run.verify("a second request within five minutes sends no mail", lambda: (
+            send.call_count == 1 and db.password_reset_valid(token)) or send.call_args_list)
+        # After that, a new link replaces the old one.
+        backdate_resets(user_id, created=timedelta(minutes=6))
+        ask(client, RESET_EMAIL)
+        old_token, token = token, mailed_token(send)
+        run.verify("a later request replaces the link", lambda: (
+            send.call_count == 2 and token != old_token and not db.password_reset_valid(old_token)
+            and db.password_reset_valid(token) and len(reset_rows(user_id)) == 1) or send.call_args_list)
+
+    # A failed mail takes its link back, and the answer stays the same.
+    backdate_resets(user_id, created=timedelta(minutes=6))
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email', side_effect=OSError("no smtp")):
+        ask(client, RESET_EMAIL)
+        run.check(client, 'GET', '/login', 200, contains=requested)
+    run.verify("a failed reset mail leaves no link", lambda: not reset_rows(user_id) or reset_rows(user_id))
+
+    with mock.patch('wunderland.mail.send_email') as send:
+        with app.test_client() as client:
+            ask(client, RESET_EMAIL)
+        token = mailed_token(send)
+    page = f'/reset_password/{token}'
+    session_token = db.create_session(user_id)
+    api_token, _ = db.create_api_token(user_id, "Nokia N8")
+
+    def choose(client, password, confirm=None, status=302, location='/login'):
+        run.check(client, 'POST', page, status, location=location, data={
+            'new_password': password, 'new_password_confirm': password if confirm is None else confirm,
+            'csrf_token': csrf_token(client)})
+
+    with app.test_client() as client:
+        run.check(client, 'GET', '/reset_password/nope', 302, location=forgot)
+        run.check(client, 'GET', forgot, 200, contains='invalid or has expired')
+        run.check(client, 'GET', page, 200, contains='name="new_password_confirm"',
+                  headers={'Referrer-Policy': 'no-referrer'})
+        for password, confirm, message in (('', None, 'Fill in the form!'),
+                                           ('x' * 73, None, 'Password must be at most 72 bytes in UTF-8.'),
+                                           ('smoke-new-pass', 'smoke-other', "Passwords don&#39;t match!")):
+            choose(client, password, confirm, location=page)
+            run.check(client, 'GET', page, 200, contains=message)
+        run.verify("a refused new password keeps the old one and the logins", lambda: bool(
+            db.check_credentials(RESET_EMAIL, USER_PASSWORD) is not None and db.get_session(session_token)
+            and db.get_api_token_user(api_token)) or "changed")
+
+        choose(client, 'smoke-new-pass')
+        run.check(client, 'GET', '/login', 200, contains='Password changed! Log in with your new password.')
+        run.verify("resetting sets the password, uses up the link and logs out everywhere", lambda: (
+            db.check_credentials(RESET_EMAIL, 'smoke-new-pass') is not None
+            and db.check_credentials(RESET_EMAIL, USER_PASSWORD) is None and not reset_rows(user_id)
+            and db.get_session(session_token) is None and db.get_api_token_user(api_token) is None) or "not reset")
+        run.check(client, 'GET', page, 302, location=forgot)
+        choose(client, 'smoke-third-pass', location=forgot)
+        run.check(client, 'POST', '/login', 302, location='/home', data={
+            'email': RESET_EMAIL, 'password': 'smoke-new-pass', 'csrf_token': csrf_token(client)})
+        # Logged in, the form isn't needed.
+        run.check(client, 'GET', forgot, 302, location='/profile')
+
+    # An expired link doesn't work, and flask clean deletes it.
+    token = db.create_password_reset(user_id)
+    backdate_resets(user_id, expires=timedelta(hours=2))
+    run.verify("an expired link is refused and deleted by clean", lambda: (
+        not db.password_reset_valid(token) and db.reset_password(token, 'smoke-x') is None
+        and db.delete_expired_password_resets() == 1 and not reset_rows(user_id)) or reset_rows(user_id))
+    # Changing the password from the profile drops a pending link.
+    token = db.create_password_reset(user_id)
+    db.change_password(user_id, 'smoke-new-pass')
+    run.verify("changing the password drops a pending reset link", lambda: (
+        not db.password_reset_valid(token) and not reset_rows(user_id)) or reset_rows(user_id))
+
+    # The API asks for the same web link.
+    url = '/api/v1/auth/password-reset'
+    with app.test_client() as client, mock.patch('wunderland.mail.send_email') as send:
+        for body in ({}, {'email': '  '}, {'email': 5}):
+            run.check(client, 'POST', url, 400, api=True, json_body=body,
+                      contains=['"code":"invalid_parameter"', '"parameter":"email"'])
+        for email in ('nobody@example.com', ' Smoke-Reset@Example.com'):
+            run.check(client, 'POST', url, 200, api=True, json_body={'email': email},
+                      contains='"requested":true', headers={'Cache-Control': 'no-store'})
+        token = mailed_token(send)
+        run.verify("the API mails the web reset link to a confirmed account", lambda: bool(
+            send.call_count == 1 and token and db.password_reset_valid(token)) or send.call_args_list)
+        run.check(client, 'GET', '/api/v1/', 200, api=True, contains='/api/v1/auth/password-reset')
+
+
 API_EMAIL = "smoke-api@example.com"
 API_PASSWORD = "smoke-api-password"
 
@@ -2026,6 +2177,7 @@ def run_checks(ids):
     run_rating_timestamp_checks(run, ids)
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
+    run_password_reset_checks(run)
     run_api_me_checks(run, run_api_auth_checks(run))
     run_api_rating_checks(run, ids)
     run_submission_checks(run, ids)

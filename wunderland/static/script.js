@@ -135,3 +135,32 @@ function validateChangePasswordForm() {
         passwords_tip.style.display = "none";
     }
 }
+function validateResetPasswordForm() {
+
+    var new_password_input = document.getElementById("new_password");
+    var new_password_input_required = document.getElementById("new_password_required");
+    var new_password_confirm_input = document.getElementById("new_password_confirm");
+    var new_password_confirm_input_required = document.getElementById("new_password_confirm_required");
+    var passwords_tip = document.getElementById("passwords_tip");
+
+    if (new_password_input.value === "") {
+        new_password_input_required.style.display = "inline";
+        return false;
+    } else {
+        new_password_input_required.style.display = "none";
+    }
+
+    if (new_password_confirm_input.value === "") {
+        new_password_confirm_input_required.style.display = "inline";
+        return false;
+    } else {
+        new_password_confirm_input_required.style.display = "none";
+    }
+
+    if (new_password_input.value !== new_password_confirm_input.value) {
+        passwords_tip.style.display = "inline";
+        return false;
+    } else {
+        passwords_tip.style.display = "none";
+    }
+}

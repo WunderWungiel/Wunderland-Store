@@ -1,9 +1,10 @@
-"""Registering accounts, shared by the web form (auth.register) and the JSON API.
+"""Registering accounts and resetting passwords, shared by the web forms (auth) and the JSON API.
 
 No Flask here, like uploads.py: callers turn the errors into flash messages or JSON.
 """
 import logging
 import re
+from html import escape
 
 from psycopg.errors import UniqueViolation
 
@@ -93,3 +94,36 @@ def send_confirmation(user, confirm_url):
         logger.exception("Failed to send the confirmation email")
         db.delete_user(user['id'])
         raise MailFailed() from error
+
+
+def request_password_reset(email, reset_url_for):
+    """Mail a reset link to email if it belongs to a confirmed account; reset_url_for(token) builds the link.
+
+    The caller answers the same whatever happens here (unknown email, unconfirmed account, a link
+    already sent in the last few minutes, a failed mail), so the form doesn't tell strangers which
+    emails are registered. A failed mail is only logged, and its link taken back.
+    """
+    user = db.get_user_by_email(normalize_email(email))
+    if not user or not user['confirmed']:
+        return
+    token = db.create_password_reset(user['id'])
+    if token is None:
+        return
+
+    url = reset_url_for(token)
+    minutes = int(db.PASSWORD_RESET_LIFETIME.total_seconds() // 60)
+    try:
+        mail.send_email(
+            "Reset your password",
+            f"Someone asked to reset the password of your Wunderland Store account {user['username']}.\n"
+            f"To choose a new password, open this link within {minutes} minutes:\n{url}\n"
+            "If it wasn't you, ignore this email: your password stays as it is.",
+            f"Someone asked to reset the password of your Wunderland Store account {escape(user['username'])}.<br>"
+            f"To choose a new password, open this link within {minutes} minutes:<br>"
+            f"<a href=\"{escape(url)}\">{escape(url)}</a><br>"
+            "If it wasn't you, ignore this email: your password stays as it is.",
+            user['email']
+        )
+    except Exception:
+        logger.exception("Failed to send the password reset email")
+        db.delete_password_reset(token)

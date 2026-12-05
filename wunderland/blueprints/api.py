@@ -457,6 +457,7 @@ def index():
             # Accounts; me and my_ratings need a token.
             'token': external_url_for('api.auth_token'),
             'register': external_url_for('api.auth_register'),
+            'password_reset': external_url_for('api.auth_password_reset'),
             'me': external_url_for('api.me'),
             'my_ratings': external_url_for('api.me_ratings'),
             'web': external_url_for('store.root'),
@@ -766,7 +767,7 @@ def updates():
     return envelope(data)
 
 
-# Accounts: logging in for a token, logging out and registering.
+# Accounts: logging in for a token, logging out, registering and resetting a password.
 
 DEVICE_NAME_MAX = 64
 
@@ -838,6 +839,19 @@ def auth_register():
                         "created; try again later") from None
 
     return envelope({'user': fmt.user(user), 'confirmation_required': True})
+
+
+@api.route('/auth/password-reset', methods=['POST'])
+@cache('no-store')
+def auth_password_reset():
+    # The same as the web form (auth.forgot_password): the link in the email is a web page, and the answer is
+    # the same whether or not the email is registered.
+    body = parse_json_body()
+    email = body_string(body, 'email')
+    if not accounts.normalize_email(email):
+        raise invalid_parameter('email', "email must be a non-empty string")
+    accounts.request_password_reset(email, lambda token: external_url_for('auth.reset_password', token=token))
+    return envelope({'requested': True})
 
 
 # The account of the token.

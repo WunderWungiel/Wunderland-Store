@@ -839,8 +839,77 @@ def change_password(user_id, password, current_token=None, current_api_token_id=
     with pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute("UPDATE users SET password = %s WHERE id = %s", (password_hash, user_id))
+            # A reset link mailed before the change must not undo it.
+            cursor.execute("DELETE FROM password_resets WHERE user_id = %s", (user_id,))
             return revoke_user_sessions(user_id, keep_session_token=current_token,
                                         keep_api_token_id=current_api_token_id, cursor=cursor)
+
+
+# Password resets: the links "Forgot password?" mails. Like sessions, only the SHA-256 of a
+# link's token is stored. A link works once, for PASSWORD_RESET_LIFETIME; a user has at most
+# one, and gets no new one within PASSWORD_RESET_INTERVAL of the last, so the form can't be
+# used to flood someone's inbox.
+PASSWORD_RESET_LIFETIME = timedelta(hours=1)
+PASSWORD_RESET_INTERVAL = timedelta(minutes=5)
+
+
+def create_password_reset(user_id):
+    """Replace user_id's reset link with a new one; returns its token, or None within PASSWORD_RESET_INTERVAL."""
+    token = secrets.token_urlsafe(32)
+    with _cursor() as cursor:
+        # Locking the user makes two requests at once take turns, so only one link is made.
+        cursor.execute("SELECT 1 FROM users WHERE id = %s FOR UPDATE", (user_id,))
+        if cursor.fetchone() is None:
+            return None
+        cursor.execute("SELECT 1 FROM password_resets WHERE user_id = %s AND created_at > now() - %s",
+                       (user_id, PASSWORD_RESET_INTERVAL))
+        if cursor.fetchone() is not None:
+            return None
+        cursor.execute("DELETE FROM password_resets WHERE user_id = %s", (user_id,))
+        cursor.execute("INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES (%s, %s, now() + %s)",
+                       (user_id, hash_token(token), PASSWORD_RESET_LIFETIME))
+    return token
+
+
+def password_reset_valid(token):
+    """Whether token is a live reset link (of a confirmed user)."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT 1 FROM password_resets JOIN users ON users.id = password_resets.user_id
+            WHERE password_resets.token_hash = %s AND password_resets.expires_at > now() AND users.confirmed
+        """, (hash_token(token),))
+        return cursor.fetchone() is not None
+
+
+def delete_password_reset(token):
+    """Take a reset link back, as when its email couldn't be sent."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM password_resets WHERE token_hash = %s", (hash_token(token),))
+
+
+def reset_password(token, password):
+    """Use up a reset link: set the password and log out everywhere; returns the user's ID, or None if the
+    link is unknown, used or expired."""
+    password_hash = generate_password(password)  # bcrypt is slow: before the transaction
+    with _cursor() as cursor:
+        # Deleting the row claims it, so a link sent twice at once works only once.
+        cursor.execute("DELETE FROM password_resets WHERE token_hash = %s AND expires_at > now() RETURNING user_id",
+                       (hash_token(token),))
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        cursor.execute("UPDATE users SET password = %s WHERE id = %s AND confirmed", (password_hash, row['user_id']))
+        if cursor.rowcount != 1:
+            return None
+        revoke_user_sessions(row['user_id'], cursor=cursor)
+        return row['user_id']
+
+
+def delete_expired_password_resets():
+    """Delete expired reset links; returns how many."""
+    with _cursor() as cursor:
+        cursor.execute("DELETE FROM password_resets WHERE expires_at < now()")
+        return cursor.rowcount
 
 
 # Sessions and tokens: web sessions (the token in the login cookie) and API tokens (bearer

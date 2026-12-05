@@ -20,7 +20,7 @@ Before the first start:
 
 The store then listens on `127.0.0.1:8080`, which you can change with `BIND_ADDRESS` and `PORT`. It's meant to sit behind your own reverse proxy (with HTTPS). On the first start, Postgres creates the database from `db/schema.sql`.
 
-`docker compose ps` should show `app` and `db` as healthy. A `clean` service deletes expired unconfirmed accounts, sessions and API tokens, and old staged uploads (see [Uploads and review](#uploads-and-review)), once a day.
+`docker compose ps` should show `app` and `db` as healthy. A `clean` service deletes expired unconfirmed accounts, sessions, API tokens and password reset links, and old staged uploads (see [Uploads and review](#uploads-and-review)), once a day.
 
 To change something in `compose.yaml` only on your machine, put it in a `compose.override.yaml`. Compose reads that file automatically and git ignores it.
 
