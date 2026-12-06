@@ -1,6 +1,7 @@
 # Web management, phase 3: updates from users
 
-Implemented. This is Phase 3 of [management-plan.md](management-plan.md) (section 9).
+Status: done (steps 1–5 of section 6). Smoke test 754/754. Not done: applying `008_updates.sql` to the production
+database before deploying. This is Phase 3 of [management-plan.md](management-plan.md) (section 9).
 Builds on phase 1 (submissions, review) and phase 2 ([management-phase2.md](management-phase2.md): editing published
 items, `editing.py`).
 
@@ -68,9 +69,9 @@ screenshot in order, its `position` from the number). Then each slot is in one o
 `no_icon` ticked, so the icon rules of phase 1 apply as they are.
 
 Code that reads staged files must handle live rows: `staged_file_path()` returns None for them, `delete_staged()`
-skips them, `copy_submission()` copies them as live rows, `approval_problems()` checks live rows against
-`content_dir` instead of staging, and `submit.file` serves a live row from `content_dir` (the item may be hidden by
-now, so not through a public URL).
+skips them, `copy_submission()` copies them as live rows, `approval_problems()` checks kept screenshots, and a kept
+extra file being renamed, against `content_dir` (other kept files aren't checked, see 3.5), and `submit.file` serves
+a live row from `content_dir` (the item may be hidden by now, so not through a public URL).
 
 Migration scripts and schema are in `db/migrations/008_updates.sql` and `db/schema.sql`.
 
@@ -84,7 +85,8 @@ Migration scripts and schema are in `db/migrations/008_updates.sql` and `db/sche
   `/content/upload`.
 - If the user already has an open update for this item, the item page says so with a link to it, and the GET goes to
   that update's edit page instead of starting a second one (my call: two open updates from one person for one item
-  only confuse the review).
+  only confuse the review). The `submissions_open_update_idx` unique index enforces it.
+- Admins can open `/content/<id>/update` for a hidden item; the item page shows no link for it.
 - **Nothing changed** is a problem in the `missing()` sense: the update is saved as a draft with "Change something
   before sending this update" and can't be sent. The form's header reads "Update to <title> (#id)", and shows the
   live item's icon and a link to it.
@@ -143,9 +145,9 @@ Final names are resolved at approval and shown on the review page beforehand. Up
   file. The destination must be free on disk and unused by other file slots, including the item's main file. The
   current extra file name is allowed when keeping the file or replacing an unshared file in place. A replacement
   cannot explicitly reuse a shared name. The admin can clear the requested name to use the automatic split rule.
-- **Rename a kept extra file.** The item's current extra file must still exist. Give it the requested name and update this item's
-  `addon_file` reference. If the source is shared, hard-link it under the requested name so the other item's file
-  stays available through its existing name.
+- **Rename a kept extra file.** The item's current extra file must still exist. Give it the requested name and update
+  this item's `addon_file` reference. If the source is shared, hard-link it under the requested name so the other
+  item's file stays available through its existing name.
 
 For slots without a custom name:
 
@@ -153,11 +155,11 @@ For slots without a custom name:
 - **Different extension** (`.sis` → `.sisx`): `<live stem>.<new ext>` (phase 2's replace-plus-rename rule).
 - **A slot the item didn't have** (a first extra file, a first icon, the first screenshots): `editing.default_name()` /
   `editing.default_screenshot_prefix()`.
-- **Shared name** (another item uses the icon, file or screenshot prefix): the update **never changes the other
-  item**. The replaced file goes under a new default name for this item only (the phase 2 "upload under a new name"
-  split), and changed screenshots go under a new prefix, kept live screenshots copied (hard-linked) across. My call:
-  a user's update to one item shouldn't silently change another; if the admin wants both changed, they do it on the
-  edit page.
+- **Shared name** (another item uses the icon, file or screenshot prefix, or the item's main and extra file have the
+  same name): the update **never changes the other item**. The replaced file goes under a new default name for this
+  item only (the phase 2 "upload under a new name" split), and changed screenshots go under a new prefix, kept live
+  screenshots copied (hard-linked) across. My call: a user's update to one item shouldn't silently change another;
+  if the admin wants both changed, they do it on the edit page.
 - A name taken in the meantime → approval problem, as in phase 1.
 
 ### 3.5 Approval
@@ -167,13 +169,15 @@ For slots without a custom name:
 affected name, write the files, update the row, mark the submission approved, log, commit; then delete old files that
 no item uses any more and the staged files.
 
-- **`editing.py` gets composable operations.** Today each phase 2 action runs its own `_transaction()`. Split the file
-  steps (replace, rename, remove, screenshot renumbering) into functions that take `(cursor, rows, undo, after)` and
-  let `_transaction()` and `apply_update()` both call them, so one update with a new file, a new icon and new
-  screenshots is all-or-nothing on disk and in the DB.
+- **Composable operations in `editing.py`.** `editing.file_transaction(content_id)` gives `(cursor, undo, after)`.
+  Phase 2's actions and `apply_update()` both use the same steps on it (`install_file`, `prepare_file`,
+  `prepare_link`, `link_file`, `remove_unused_file`, `renumber_screenshots`, `remove_unused_screenshots`), so one
+  update with a new file, a new icon and new screenshots is all-or-nothing on disk and in the DB.
 - Screenshots: the target list is computed from the update's rows (kept live numbers, new staged files) and applied
-  with `editing.renumber_screenshots()` after the new files are written to temporary names. A kept live screenshot missing on disk is an
-  approval problem ("Screenshot 2 of the live item is missing; remove it from the update").
+  with `editing.renumber_screenshots()` after the new files are written to temporary names. A kept live screenshot
+  missing on disk is an approval problem ("Screenshot 2 of the live item is missing; remove it from the update"). The
+  screenshot limit only blocks an update that has more than `max_screenshots` and more than the live item had, so an
+  item already over the limit can be updated without cutting screenshots.
 - A custom extra file name is checked again at approval under the same locking and rollback rules as other file
   changes. An extra-file rename updates `content.addon_file` and is recorded in the log's file changes.
 - Metadata goes through the same `db.update_content()` as the phase 2 metadata form; `updated_at` moves on (the
@@ -216,7 +220,7 @@ Against temp `content_dir` / `submissions_dir`, as before:
 - Approval fails halfway (a name taken in the meantime) → item, files and submission unchanged.
 - An update whose item was deleted can't be approved; it never becomes a new item.
 - Second "Submit an update" by the same user goes to the open one.
-- Withdraw and "Submit again" keep the live rows; `submit.file` serves a live row to its submitter only.
+- Withdraw and "Submit again" keep the live rows; `submit.file` serves a live row to its submitter and admins only.
 
 ## 6. Implementation order
 
