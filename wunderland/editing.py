@@ -277,8 +277,11 @@ def remove_unused_file(directory, name, after):
 
 
 @contextmanager
-def file_transaction(content_id):
-    """Keep row locks through file rollback and run cleanup after committing."""
+def file_transaction(label):
+    """Keep row locks through file rollback and run cleanup after committing.
+
+    label names what changes ("item 12", "news 3") in the log message of an undo that fails.
+    """
     undo, after = [], []
     with db.pool.connection() as connection, connection.cursor() as cursor:
         try:
@@ -289,7 +292,7 @@ def file_transaction(content_id):
                 try:
                     action()
                 except OSError:
-                    logger.exception("Could not undo a file change for item %s", content_id)
+                    logger.exception("Could not undo a file change for %s", label)
             raise
     for action in after:
         action()
@@ -314,7 +317,7 @@ def _transaction(content_id, directory, names, work):
 def _locked(content_id, lock, work, taken_down_ok=False):
     """_transaction with lock(cursor) choosing the rows to lock."""
     try:
-        with file_transaction(content_id) as (cursor, undo, after):
+        with file_transaction(f"item {content_id}") as (cursor, undo, after):
             rows = lock(cursor)
             if rows is None:
                 return None

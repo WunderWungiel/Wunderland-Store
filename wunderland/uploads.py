@@ -1295,7 +1295,7 @@ def apply_update(submission_id, admin_id, *, reviewed_revision=None):
     submission = db.get_submission(submission_id)
     content_id = submission['content_id'] if submission else None
     try:
-        with editing.file_transaction(content_id) as (cursor, undo, after):
+        with editing.file_transaction(f"item {content_id}") as (cursor, undo, after):
             submission = db.get_submission(submission_id, cursor=cursor, for_update=True)
             if not submission or submission['base'] is None:
                 raise PublishError("This update no longer exists.")

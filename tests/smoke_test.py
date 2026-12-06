@@ -2145,6 +2145,195 @@ def run_api_rating_checks(run, ids):
         run.check(client, 'DELETE', '/api/v1/auth/token', 200, api=True, request_headers=auth)
 
 
+def news_row(news_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT * FROM news WHERE id = %s", (news_id,))
+
+
+def news_log_rows(news_id=None, deleted_id=None):
+    """(action, changes) of a post's admin_log rows, oldest first; deleted_id finds a deleted post's by changes."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        if deleted_id is not None:
+            cursor.execute("SELECT action, changes, news_id FROM admin_log WHERE action = 'news_delete' "
+                           "AND changes->>'id' = %s ORDER BY id", (str(deleted_id),))
+        else:
+            cursor.execute("SELECT action, changes, news_id FROM admin_log WHERE news_id = %s ORDER BY id",
+                           (news_id,))
+        return [tuple(row.values()) for row in cursor.fetchall()]
+
+
+def next_news_id():
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        row = execute(cursor, "SELECT last_value, is_called FROM news_id_seq")
+        return row['last_value'] + 1 if row['is_called'] else row['last_value']
+
+
+def run_news_checks(run, ids):
+    """Writing news (wunderland/news.py and /admin/news), with content/news/ in a temp directory."""
+    from wunderland import news
+    with tempfile.TemporaryDirectory() as content, \
+            mock.patch.object(editing, 'CONTENT_DIR', content), mock.patch.object(db, 'CONTENT_DIR', content):
+        os.mkdir(os.path.join(content, 'news'))
+        _run_news_module_checks(run, ids, news, content)
+
+
+def _run_news_module_checks(run, ids, news, content):
+    admin_id = ids['admin_id']
+
+    def path(name):
+        return os.path.join(content, 'news', name)
+
+    def read_bytes(name):
+        with open(path(name), 'rb') as file:
+            return file.read()
+
+    def tmp_files():
+        return [name for name in os.listdir(os.path.join(content, 'news')) if name.endswith('.tmp')]
+
+    values, errors = news.clean({'title': '  Zażółć \r\n', 'text': 'Zażółć gęślą jaźń 🎉\r\n\r\n**bold**\r\nend\r'})
+    run.verify('news.clean strips the title and turns CRLF and CR into LF', lambda: (
+        not errors and values == {'title': 'Zażółć', 'text': 'Zażółć gęślą jaźń 🎉\n\n**bold**\nend\n'}) or (
+        values, errors))
+    _, errors = news.clean({'title': ' ', 'text': ' \r\n '})
+    run.verify('news.clean wants a title and a text', lambda: set(errors) == {'title', 'text'} or errors)
+    _, errors = news.clean({'title': 'x' * 201, 'text': 'x' * 100_001})
+    run.verify('news.clean limits the title and the text', lambda: set(errors) == {'title', 'text'} or errors)
+    _, errors = news.clean({'title': 'x' * 200, 'text': 'x' * 100_000})
+    run.verify('news.clean takes a title and a text at their limits', lambda: not errors or errors)
+
+    # Create: <id>.md holding the exact UTF-8 bytes.
+    news_id = news.create(values['title'], values['text'], admin_id)
+    row = news_row(news_id)
+    run.verify('news.create writes <id>.md and the row', lambda: (
+        row['file'] == f'{news_id}.md' and row['title'] == 'Zażółć' and row['updated_at'] == row['created_at']
+        and read_bytes(row['file']) == values['text'].encode('utf-8')) or (row, os.listdir(path(''))))
+    run.verify('news.create logs news_create with the post', lambda: (
+        news_log_rows(news_id) == [('news_create', {'title': 'Zażółć', 'file': f'{news_id}.md'}, news_id)]) or (
+        news_log_rows(news_id)))
+
+    # A file written by hand under the next ID's name stays; the post takes <id>-2.md.
+    hand_id = next_news_id()
+    with open(path(f'{hand_id}.md'), 'xb') as file:
+        file.write(b'written by hand')
+    second_id = news.create('Second', 'Second post', admin_id)
+    run.verify('news.create skips a name a file holds already', lambda: (
+        second_id == hand_id and news_row(second_id)['file'] == f'{hand_id}-2.md'
+        and read_bytes(f'{hand_id}.md') == b'written by hand'
+        and read_bytes(f'{hand_id}-2.md') == b'Second post') or (second_id, hand_id, news_row(second_id)))
+
+    # Edit: text and title.
+    before = news_row(news_id)
+    result = news.edit(news_id, 'Zażółć 2', 'New *text*\n', news.stamp(before), admin_id)
+    after = news_row(news_id)
+    run.verify('news.edit rewrites the file and moves updated_at, not created_at', lambda: (
+        result is True and read_bytes(f'{news_id}.md') == b'New *text*\n' and after['title'] == 'Zażółć 2'
+        and after['updated_at'] > before['updated_at'] and after['created_at'] == before['created_at']) or (
+        result, after))
+    run.verify('news.edit logs the title and that the text changed', lambda: (
+        news_log_rows(news_id)[-1] == ('news_edit', {'title': ['Zażółć', 'Zażółć 2'], 'text': True}, news_id)) or (
+        news_log_rows(news_id)))
+    # Only the text: the trigger still moves updated_at.
+    result = news.edit(news_id, 'Zażółć 2', 'Newer text\n', news.stamp(after), admin_id)
+    text_only = news_row(news_id)
+    run.verify('news.edit of only the text moves updated_at and logs text', lambda: (
+        result is True and text_only['updated_at'] > after['updated_at']
+        and news_log_rows(news_id)[-1] == ('news_edit', {'text': True}, news_id)) or (result, text_only))
+    count = len(news_log_rows(news_id))
+    result = news.edit(news_id, 'Zażółć 2', 'Newer text\n', news.stamp(text_only), admin_id)
+    run.verify('news.edit with nothing changed writes and logs nothing', lambda: (
+        result is True and len(news_log_rows(news_id)) == count
+        and news_row(news_id)['updated_at'] == text_only['updated_at']) or (result, news_log_rows(news_id)))
+
+    # Stale: the form was filled before the last save.
+    try:
+        news.edit(news_id, 'Lost', 'Lost text', news.stamp(after), admin_id)
+        stale = None
+    except news.NewsError as error:
+        stale = error.fields
+    run.verify('news.edit refuses a save over a newer version', lambda: (
+        stale is not None and 'stale' in stale and read_bytes(f'{news_id}.md') == b'Newer text\n'
+        and news_row(news_id) == text_only) or (stale, news_row(news_id)))
+    run.verify('news.edit and news.delete of a missing post return False', lambda: (
+        news.edit(999999, 'x', 'x', 'x', admin_id) is False and news.delete(999999, admin_id) is False))
+
+    # Commit fails after the file is swapped in: the old bytes come back, and no temp file stays.
+    with mock.patch.object(db, 'log', side_effect=RuntimeError('smoke news rollback')):
+        try:
+            news.edit(news_id, 'Rolled back', 'Rolled back text', news.stamp(text_only), admin_id)
+            raised = False
+        except RuntimeError:
+            raised = True
+        try:
+            news.create('Rolled back', 'Rolled back text', admin_id)
+            raised_create = False
+        except RuntimeError:
+            raised_create = True
+    run.verify('a failed news save puts the old file back', lambda: (
+        raised and raised_create and read_bytes(f'{news_id}.md') == b'Newer text\n'
+        and news_row(news_id) == text_only and not tmp_files()
+        and sorted(os.listdir(path(''))) == sorted([f'{news_id}.md', f'{hand_id}.md', f'{hand_id}-2.md'])) or (
+        raised, raised_create, sorted(os.listdir(path('')))))
+
+    # The public pages show the new text right away, even after two saves within one mtime tick.
+    with app.test_client() as client:
+        for text in ('Tick one\n', 'Tick two\n'):
+            news.edit(news_id, 'Zażółć 2', text, news.stamp(news_row(news_id)), admin_id)
+        os.utime(path(f'{news_id}.md'), ns=(0, 0))
+        run.check(client, 'GET', f'/news/{news_id}', 200, contains=['Tick two', 'Zażółć 2'], lacks='Tick one')
+        news.edit(news_id, 'Zażółć 2', 'Tick three\n', news.stamp(news_row(news_id)), admin_id)
+        os.utime(path(f'{news_id}.md'), ns=(0, 0))
+        run.check(client, 'GET', f'/news/{news_id}', 200, contains='Tick three', lacks='Tick two')
+        # Non-ASCII text renders as it was written.
+        news.edit(news_id, 'Zażółć 2', values['text'], news.stamp(news_row(news_id)), admin_id)
+        run.check(client, 'GET', f'/news/{news_id}', 200, contains=['Zażółć gęślą jaźń 🎉', '<strong>bold</strong>'])
+        run.check(client, 'GET', '/news', 200, contains=['Zażółć 2', 'Second'])
+        run.check(client, 'GET', '/feed.xml', 200, xml=True, contains=['Zażółć 2', f'/news/{news_id}'])
+        run.check(client, 'GET', '/api/v1/news', 200, api=True, contains=[
+            json.dumps('Zażółć 2'), json.dumps('Zażółć gęślą jaźń 🎉')[1:-1], f'/api/v1/news/{news_id}"'])
+        # The sitemap's lastmod is the last edit, not the post's date.
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE news SET created_at = '2001-02-03 04:05:06+00' WHERE id = %s", (news_id,))
+        today = news_row(news_id)['updated_at'].astimezone(timezone.utc).strftime('%Y-%m-%d')
+        response = client.get('/sitemap.xml')
+        loc = re.search(rf'/news/{news_id}</loc>\s*<lastmod>([^<]*)<'.encode(), response.get_data())
+        run.verify('the sitemap gives a news post its updated_at', lambda: (
+            loc is not None and loc.group(1).decode().startswith(today)) or (loc and loc.group(1)))
+
+        # A missing file: the post is off the site, and saving its text writes the file again.
+        os.remove(path(f'{news_id}.md'))
+        run.check(client, 'GET', f'/news/{news_id}', 404)
+        missing = news_row(news_id)
+        run.verify('news.source of a missing file is empty', lambda: news.source(missing) == '')
+        news.edit(news_id, missing['title'], 'Back again\n', news.stamp(missing), admin_id)
+        run.check(client, 'GET', f'/news/{news_id}', 200, contains='Back again')
+
+    # Delete: a file another row names stays until that row goes too.
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        shared_id = execute(cursor, "INSERT INTO news (title, file) VALUES ('Shared', %s) RETURNING id",
+                            (f'{hand_id}-2.md',))['id']
+    run.verify('news.delete keeps a file another post names', lambda: (
+        news.delete(second_id, admin_id) is True and news_row(second_id) is None
+        and os.path.exists(path(f'{hand_id}-2.md'))) or os.listdir(path('')))
+    run.verify('news.delete removes the last post naming a file', lambda: (
+        news.delete(shared_id, admin_id) is True and not os.path.exists(path(f'{hand_id}-2.md'))
+        and os.path.exists(path(f'{hand_id}.md'))) or os.listdir(path('')))
+    run.verify('the news_delete log row keeps the ID once the post is gone', lambda: (
+        news_log_rows(deleted_id=second_id) == [
+            ('news_delete', {'id': second_id, 'title': 'Second', 'file': f'{hand_id}-2.md'}, None)]
+        and [row[2] for row in news_log_rows(deleted_id=second_id)] == [None]) or news_log_rows(deleted_id=second_id))
+    run.verify('a deleted post keeps no admin_log rows pointing at it', lambda: news_log_rows(second_id) == [])
+
+    # flask clean sweeps old temp files in news/ too.
+    temp = path('.x.md.0123456789abcdef.tmp')
+    with open(temp, 'xb') as file:
+        file.write(b'temp')
+    with mock.patch.object(cli.time, 'time', return_value=time.time() + 2 * cli.TEMP_FILE_AGE):
+        run.verify('flask clean deletes old temp files in news/', lambda: (
+            cli.sweep_content_temp_files() == 1 and not os.path.exists(temp)))
+    os.remove(path(f'{hand_id}.md'))
+    return news_id
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -2480,6 +2669,7 @@ def run_checks(ids):
     run_api_me_checks(run, run_api_auth_checks(run))
     run_api_rating_checks(run, ids)
     run_submission_checks(run, ids)
+    run_news_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

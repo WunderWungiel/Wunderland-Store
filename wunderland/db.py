@@ -671,11 +671,21 @@ def get_content_types():
     return deepcopy(_get_reference_rows('content_types'))
 
 
+def render_markdown(text):
+    """A news post's Markdown as HTML: the one call the public pages and the admin preview share."""
+    return markdown(text)
+
+
+def news_path(name):
+    return os.path.join(CONTENT_DIR, "news", name)
+
+
 @lru_cache(maxsize=128)
-def _render_news(file_path, mtime_ns):
-    # The timestamp is part of the cache key, so edits invalidate rendered HTML.
-    with open(file_path, "r") as source:
-        return markdown(source.read())
+def _render_news(file_path, version):
+    # version (inode, mtime, size) is part of the cache key, so edits invalidate rendered HTML. The inode
+    # alone tells news.py's edits apart (each swaps in a new file), even two within one mtime tick.
+    with open(file_path, "r", encoding="utf-8") as source:
+        return render_markdown(source.read())
 
 
 def get_news(news_id=None, limit=None, offset=None):
@@ -714,7 +724,7 @@ def get_news(news_id=None, limit=None, offset=None):
     results = []
 
     for row in rows:
-        file_path = os.path.join(CONTENT_DIR, "news", row['file'])
+        file_path = news_path(row['file'])
 
         try:
             file_stat = os.stat(file_path)
@@ -723,13 +733,14 @@ def get_news(news_id=None, limit=None, offset=None):
         if not stat.S_ISREG(file_stat.st_mode):
             continue
 
-        html_content = _render_news(file_path, file_stat.st_mtime_ns)
+        html_content = _render_news(file_path, (file_stat.st_ino, file_stat.st_mtime_ns, file_stat.st_size))
 
         results.append({
             'id': row['id'],
             'title': row['title'],
             'content': html_content,
             'created_at': row['created_at'],
+            'updated_at': row['updated_at'],
             # RFC 1123, for the RSS feed and the templates.
             'date': row['created_at'].astimezone(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S GMT")
         })
@@ -741,7 +752,7 @@ def get_sitemap_entries():
     """IDs and timestamps for the sitemap, without get_content's aggregation.
 
     Returns (items, news): visible items with updated_at and whether they have
-    screenshots, and news rows with created_at. News whose file is missing is left
+    screenshots, and news rows with updated_at. News whose file is missing is left
     out, as get_news does, since its page would be a 404.
     """
     with pool.connection() as connection:
@@ -753,11 +764,70 @@ def get_sitemap_entries():
                 ORDER BY id
             """)
             items = cursor.fetchall()
-            cursor.execute("SELECT id, file, created_at FROM news ORDER BY id")
+            cursor.execute("SELECT id, file, updated_at FROM news ORDER BY id")
             news = cursor.fetchall()
 
-    news = [row for row in news if os.path.isfile(os.path.join(CONTENT_DIR, "news", row['file']))]
+    news = [row for row in news if os.path.isfile(news_path(row['file']))]
     return items, news
+
+
+# Writing news (wunderland/news.py)
+
+def get_news_admin(limit=None, offset=None):
+    """Every news row, newest first, as (rows, total), each with file_missing; nothing is rendered."""
+    with pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("""
+            SELECT *, COUNT(*) OVER() AS total FROM news
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s OFFSET %s
+        """, (limit, offset or 0))
+        rows = cursor.fetchall()
+    for row in rows:
+        row['file_missing'] = not os.path.isfile(news_path(row['file']))
+    return rows, rows[0]['total'] if rows else 0
+
+
+def get_news_row(news_id, cursor=None, lock=False):
+    """The raw news row, or None; lock takes a row lock (needs the caller's cursor)."""
+    with _cursor(cursor) as cursor:
+        cursor.execute(f"SELECT * FROM news WHERE id = %s{' FOR UPDATE' if lock else ''}", (news_id,))
+        return cursor.fetchone()
+
+
+def count_news():
+    with pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) AS count FROM news")
+        return cursor.fetchone()['count']
+
+
+def next_news_id(cursor):
+    """Take a news ID from the sequence before the row exists, so the file can be named after it."""
+    cursor.execute("SELECT nextval('news_id_seq') AS id")
+    return cursor.fetchone()['id']
+
+
+def insert_news(cursor, news_id, title, file):
+    cursor.execute("INSERT INTO news (id, title, file) VALUES (%s, %s, %s)", (news_id, title, file))
+    return news_id
+
+
+def update_news_title(cursor, news_id, title):
+    cursor.execute("UPDATE news SET title = %s WHERE id = %s", (title, news_id))
+
+
+def touch_news(cursor, news_id):
+    """A no-op update, so the trigger moves updated_at when only the text changed."""
+    cursor.execute("UPDATE news SET title = title WHERE id = %s", (news_id,))
+
+
+def delete_news(cursor, news_id):
+    cursor.execute("DELETE FROM news WHERE id = %s", (news_id,))
+
+
+def news_file_in_use(cursor, file, except_id=None):
+    cursor.execute("SELECT EXISTS (SELECT 1 FROM news WHERE file = %s AND id IS DISTINCT FROM %s) AS used",
+                   (file, except_id))
+    return cursor.fetchone()['used']
 
 
 def generate_password(password):
@@ -1440,24 +1510,27 @@ def get_expired_submissions(days):
 
 LOG_ACTIONS = (
     'approve', 'reject', 'reopen', 'show', 'hide', 'edit', 'replace', 'rename', 'repoint', 'remove', 'screenshots',
-    'takedown', 'restore', 'update',
+    'takedown', 'restore', 'update', 'news_create', 'news_edit', 'news_delete',
 )
 
 
-def log(cursor, user_id, action, content_id=None, submission_id=None, changes=None):
+def log(cursor, user_id, action, content_id=None, submission_id=None, changes=None, news_id=None):
     """Record an admin action. changes is a JSON-able dict: [old, new] per metadata field, or what a file action did."""
     if action not in LOG_ACTIONS:
         raise ValueError(f"unknown admin log action: {action!r}")
     cursor.execute(
-        "INSERT INTO admin_log (user_id, content_id, submission_id, action, changes) VALUES (%s, %s, %s, %s, %s)",
-        (user_id, content_id, submission_id, action, Jsonb(changes) if changes is not None else None))
+        "INSERT INTO admin_log (user_id, content_id, submission_id, news_id, action, changes) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (user_id, content_id, submission_id, news_id, action, Jsonb(changes) if changes is not None else None))
 
 
-def get_log(content_id=None, submission_id=None, limit=20):
-    """The newest log rows of an item or a submission (one of the two), with the admin's username."""
-    if (content_id is None) == (submission_id is None):
-        raise ValueError("give content_id or submission_id")
-    column, value = ('content_id', content_id) if content_id is not None else ('submission_id', submission_id)
+def get_log(content_id=None, submission_id=None, news_id=None, limit=20):
+    """The newest log rows of an item, a submission or a news post (exactly one), with the admin's username."""
+    given = [(column, value) for column, value in
+             (('content_id', content_id), ('submission_id', submission_id), ('news_id', news_id)) if value is not None]
+    if len(given) != 1:
+        raise ValueError("give exactly one of content_id, submission_id and news_id")
+    (column, value), = given
     with pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(f"""

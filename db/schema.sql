@@ -48,7 +48,8 @@ CREATE TABLE public.admin_log (
     submission_id integer,
     action text NOT NULL,
     changes jsonb,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    news_id integer
 );
 
 
@@ -251,7 +252,8 @@ CREATE TABLE public.news (
     id integer NOT NULL,
     title text NOT NULL,
     file text NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -833,6 +835,13 @@ CREATE INDEX admin_log_content_id_idx ON public.admin_log USING btree (content_i
 
 
 --
+-- Name: admin_log_news_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX admin_log_news_id_idx ON public.admin_log USING btree (news_id, created_at);
+
+
+--
 -- Name: admin_log_submission_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -906,6 +915,13 @@ CREATE TRIGGER update_content_updated_at BEFORE UPDATE ON public.content FOR EAC
 
 
 --
+-- Name: news update_news_updated_at; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER update_news_updated_at BEFORE UPDATE ON public.news FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+
+
+--
 -- Name: ratings update_ratings_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -932,6 +948,14 @@ CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON public.users FOR EACH RO
 
 ALTER TABLE ONLY public.admin_log
     ADD CONSTRAINT admin_log_content_id_fkey FOREIGN KEY (content_id) REFERENCES public.content(id) ON DELETE SET NULL;
+
+
+--
+-- Name: admin_log admin_log_news_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.admin_log
+    ADD CONSTRAINT admin_log_news_id_fkey FOREIGN KEY (news_id) REFERENCES public.news(id) ON DELETE SET NULL;
 
 
 --

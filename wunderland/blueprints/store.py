@@ -287,7 +287,7 @@ def sitemap():
             add('store.images', lastmod=item['updated_at'], content_id=item['id'])
 
     for news_row in news_rows:
-        add('store.news', lastmod=news_row['created_at'], news_id=news_row['id'])
+        add('store.news', lastmod=news_row['updated_at'], news_id=news_row['id'])
 
     ET.indent(urlset)
 

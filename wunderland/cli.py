@@ -51,13 +51,13 @@ TEMP_FILE_AGE = 24 * 60 * 60
 
 
 def sweep_content_temp_files():
-    """Remove editing.py's temp files older than a day from files/, icons/ and screenshots/; returns how many.
+    """Remove editing.py's temp files older than a day from files/, icons/, screenshots/ and news/; returns how many.
 
     A finished or failed action removes its own; only a crash in the middle leaves one.
     """
     removed = 0
     cutoff = time.time() - TEMP_FILE_AGE
-    for directory in ('files', 'icons', 'screenshots'):
+    for directory in ('files', 'icons', 'screenshots', 'news'):
         path = os.path.join(editing.CONTENT_DIR, directory)
         try:
             entries = list(os.scandir(path))
