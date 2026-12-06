@@ -1,4 +1,5 @@
-#loginForm label {
+#loginForm label,
+#registerForm label {
     display: inline;
 }
 

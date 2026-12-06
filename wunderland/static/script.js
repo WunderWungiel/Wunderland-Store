@@ -1,154 +1,42 @@
-function validateLoginForm() {
-    var email_element = document.getElementById('email');
-    var email = email_element.value; 
-    var email_required = document.getElementById('email_required');
+// Quick checks for the account forms. The server checks everything again: these only answer sooner, so they
+// must never refuse what the server would take. ES5 and DOM level 1 only, for the old Symbian browsers.
+//
+// A form opts in with onsubmit="return checkForm(this)". Each field it checks has an id and any of these:
+//   data-required="1"     must not be empty; shows #<id>_required
+//   data-check="<name>"   must pass CHECKS[name]; shows #<id>_tip
+//   data-match="<id>"     must equal that other field; shows #<id>_tip
+// Every error is shown at once, and the marks of the fields that pass are hidden.
 
-    if (email == "") {
-        email_required.style.display = "inline";
-        return false;
-    } else {
-        email_required.style.display = "none";
-    };
+// accounts.EMAIL, tested on the address trimmed and lowercased as accounts.normalize_email() does. This copy
+// also allows ` and ~ in the first character class, so it is never stricter than the server.
+var EMAIL = /^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$/;
 
-    var password_element = document.getElementById('password');
-    var password = password_element.value; 
-    var password_required = document.getElementById('password_required');
+var CHECKS = {
+    username: function (value) { return /^[A-Za-z0-9]{7,}$/.test(value); },
+    email: function (value) { return EMAIL.test(value.replace(/^\s+|\s+$/g, "").toLowerCase()); }
+};
 
-    if (password == "") {
-        password_required.style.display = "inline";
-        return false;
-    } else {
-        password_required.style.display = "none";
-    };
-}
-
-function validateRegisterForm() {
-
-    var username_element = document.getElementById('username');
-    var username = username_element.value; 
-    var username_required = document.getElementById('username_required');
-    var username_tip = document.getElementById('username_tip');
-    var username_pattern = /^[A-Za-z0-9]{7,}$/;
-
-    if (username == "") {
-        username_required.style.display = "inline";
-        username_tip.style.display = "none";
-        return false;
-    } else {
-        username_tip.style.display = "none";
-        username_required.style.display = "none";
-    };
-
-    if (! username_pattern.test(username)) {
-        username_required.style.display = "none";
-        username_tip.style.display = "inline";
-        return false;
-    } else {
-        username_required.style.display = "none";
-        username_tip.style.display = "none";
-    };
-    
-    var email_element = document.getElementById('email');
-    // The server trims and lowercases the address before checking it.
-    var email = email_element.value.replace(/^\s+|\s+$/g, "").toLowerCase();
-    var email_required = document.getElementById('email_required');
-    var email_tip = document.getElementById('email_tip');
-    var email_pattern = /^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$/;
-
-    if (email == "") {
-        email_required.style.display = "inline";
-        email_tip.style.display = "none";
-        return false;
-    } else {
-        email_tip.style.display = "none";
-        email_required.style.display = "none";
-    };
-
-    if (! email_pattern.test(email)) {
-        email_required.style.display = "none";
-        email_tip.style.display = "inline";
-        return false;
-    } else {
-        email_required.style.display = "none";
-        email_tip.style.display = "none";
-    };
-
-    var password_element = document.getElementById('password');
-    var password = password_element.value; 
-    var password_required = document.getElementById('password_required');
-
-    if (password == "") {
-        password_required.style.display = "inline";
-        return false;
-    } else {
-        password_required.style.display = "none";
-    };
-}
-
-function validateChangePasswordForm() {
-
-    var current_password_input = document.getElementById("current_password");
-    var current_password_input_required = document.getElementById("current_password_required");
-    var new_password_input = document.getElementById("new_password");
-    var new_password_input_required = document.getElementById("new_password_required");
-    var new_password_confirm_input = document.getElementById("new_password_confirm");
-    var new_password_confirm_input_required = document.getElementById("new_password_confirm_required");
-    var passwords_tip = document.getElementById("passwords_tip");
-
-    if (current_password_input.value === "") {
-        current_password_input_required.style.display = "inline";
-        return false;
-    } else {
-        current_password_input_required.style.display = "none";
-    }
-
-    if (new_password_input.value === "") {
-        new_password_input_required.style.display = "inline";
-        return false;
-    } else {
-        new_password_input_required.style.display = "none";
-    }
-
-    if (new_password_confirm_input.value === "") {
-        new_password_confirm_input_required.style.display = "inline";
-        return false;
-    } else {
-        new_password_confirm_input_required.style.display = "none";
-    }
-
-    if (new_password_input.value !== new_password_confirm_input.value) {
-        passwords_tip.style.display = "inline";
-        return false
-    } else {
-        passwords_tip.style.display = "none";
+function showMark(id, shown) {
+    var mark = document.getElementById(id);
+    if (mark) {
+        mark.style.display = shown ? "inline" : "none";
     }
 }
-function validateResetPasswordForm() {
 
-    var new_password_input = document.getElementById("new_password");
-    var new_password_input_required = document.getElementById("new_password_required");
-    var new_password_confirm_input = document.getElementById("new_password_confirm");
-    var new_password_confirm_input_required = document.getElementById("new_password_confirm_required");
-    var passwords_tip = document.getElementById("passwords_tip");
-
-    if (new_password_input.value === "") {
-        new_password_input_required.style.display = "inline";
-        return false;
-    } else {
-        new_password_input_required.style.display = "none";
+function checkForm(form) {
+    var ok = true;
+    for (var i = 0; i < form.elements.length; i++) {
+        var field = form.elements[i];
+        var check = field.getAttribute("data-check");
+        var match = field.getAttribute("data-match");
+        var empty = field.getAttribute("data-required") && field.value === "";
+        var wrong = !empty && ((check && !CHECKS[check](field.value)) ||
+                               (match && field.value !== document.getElementById(match).value));
+        showMark(field.id + "_required", empty);
+        showMark(field.id + "_tip", wrong);
+        if (empty || wrong) {
+            ok = false;
+        }
     }
-
-    if (new_password_confirm_input.value === "") {
-        new_password_confirm_input_required.style.display = "inline";
-        return false;
-    } else {
-        new_password_confirm_input_required.style.display = "none";
-    }
-
-    if (new_password_input.value !== new_password_confirm_input.value) {
-        passwords_tip.style.display = "inline";
-        return false;
-    } else {
-        passwords_tip.style.display = "none";
-    }
+    return ok;
 }
