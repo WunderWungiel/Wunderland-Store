@@ -14,8 +14,8 @@
                 <div class="view">
                     <table class="contentList" cellspacing="0" width="100%">
                         {% for item in news %}
-                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}" style="height: 32px;">
-                            <td class="thumbnail" style="width: 0;"></td>
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }} newsRow">
+                            <td class="thumbnail noIcon"></td>
                             <td class="contentType">
                                 <h2 class="title">
                                     <a href="{{ url_for('store.news', news_id=item['id']) }}">{{ item['title'] }}</a>
@@ -26,7 +26,7 @@
                         {% else %}
                         <tr class="contentItem">
                             <td class="contentType">
-                                <h2 class="title" style="margin: 5px;">No news yet</h2>
+                                <h2 class="title emptyTitle">No news yet</h2>
                             </td>
                         </tr>
                         {% endfor %}

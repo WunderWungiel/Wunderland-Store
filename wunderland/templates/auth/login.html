@@ -19,12 +19,12 @@
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                                     {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}"/>{% endif %}
                                     <label for="email" id="email_label">E-mail address: <span class="required" id="email_required">*</span></label>
-                                    <input type="text" id="email" data-required="1" name="email" size="15" style="width: 63%; max-width: 300px;" title="" />
+                                    <input type="text" id="email" data-required="1" name="email" size="15" class="textInput" title="" />
 
                                     <br/>
 
                                     <label for="password" id="password_label">Password: <span class="required" id="password_required">*</span></label>
-                                    <input type="password" id="password" data-required="1" name="password" size="15" style="width: 63%; max-width: 300px;" title="" />
+                                    <input type="password" id="password" data-required="1" name="password" size="15" class="textInput" title="" />
                                     <br/>
                                     <a href="{{ url_for('auth.forgot_password') }}">Forgot password?</a>
 

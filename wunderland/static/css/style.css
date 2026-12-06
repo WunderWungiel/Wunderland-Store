@@ -63,6 +63,13 @@ a.linkButton:hover {
     display: inline;
 }
 
+/* The text and password inputs of the account and search forms. The class needs .view to beat global-min's
+   .view input[type=text] (190px). */
+.view input.textInput {
+    width: 63%;
+    max-width: 300px;
+}
+
 /* Error text */
 .required,
 .tip,
@@ -124,6 +131,20 @@ form.inline {
     margin: 0 0 2px;
 }
 
+/* "Nothing here" and the like, in place of an empty list's rows */
+.contentList .contentType .emptyTitle {
+    margin: 5px;
+}
+
+/* "No results found" under the search box keeps only the left inset */
+.contentList .contentType .emptyTitle.afterSearch {
+    margin: 0 0 2px 5px;
+}
+
+.contentItem.noResults {
+    padding: 14px 5px 0;
+}
+
 /* Home page: the newest news post as one line above the newest content of every type */
 .contentItem.homeNews {
     padding: 8px 5px;
@@ -137,10 +158,24 @@ form.inline {
     height: 46px;
 }
 
+/* The icon cell of a type that shows no icons, and of the news list */
+.contentItem .thumbnail.noIcon {
+    width: 0;
+}
+
+tr.newsRow {
+    height: 32px;
+}
+
 /* ---- Item page ---- */
 
 .contentInfo .meta {
     width: 280px;
+}
+
+/* The item's extra file */
+.addon {
+    color: green;
 }
 
 .share a,
