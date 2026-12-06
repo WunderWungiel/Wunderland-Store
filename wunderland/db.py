@@ -307,7 +307,14 @@ CONTENT_EDIT_COLUMNS = (
 
 def lock_content(cursor, content_id):
     """The raw content row with its platform IDs (sorted), locked until cursor's transaction ends; or None."""
-    cursor.execute("SELECT * FROM content WHERE id = %s FOR UPDATE", (content_id,))
+    return get_content_row(cursor, content_id, for_update=True)
+
+
+def get_content_row(cursor, content_id, *, for_update=False):
+    query = "SELECT * FROM content WHERE id = %s"
+    if for_update:
+        query += " FOR UPDATE"
+    cursor.execute(query, (content_id,))
     row = cursor.fetchone()
     if row:
         cursor.execute("SELECT platform_id FROM content_platforms WHERE content_id = %s ORDER BY platform_id",
@@ -316,7 +323,7 @@ def lock_content(cursor, content_id):
     return row
 
 
-def update_content(content_id, values, platforms=None, cursor=None):
+def update_content(content_id, values, platforms=None, cursor=None, *, names=None):
     """Set the given CONTENT_EDIT_COLUMNS and the platforms (a list, replacing the old ones).
 
     updated_at moves on even for a platforms-only change, since the update checks go by it.
@@ -324,6 +331,11 @@ def update_content(content_id, values, platforms=None, cursor=None):
     unknown = set(values) - set(CONTENT_EDIT_COLUMNS)
     if unknown:
         raise ValueError(f"not editable content columns: {sorted(unknown)}")
+    if names:
+        unknown = set(names) - set(CONTENT_NAME_COLUMNS)
+        if unknown:
+            raise ValueError(f"not name columns: {sorted(unknown)}")
+        values = {**values, **names}
     assignments = [f"{column} = %s" for column in values] + ["updated_at = NOW()"]
     with _cursor(cursor) as cursor:
         cursor.execute(f"UPDATE content SET {', '.join(assignments)} WHERE id = %s", [*values.values(), content_id])
@@ -369,6 +381,12 @@ def lock_rows_using(cursor, content_id, directory, names):
     cursor.execute(f"{_NAME_SELECT} WHERE id = %s OR {condition} ORDER BY id FOR UPDATE", [content_id, *params])
     rows = {row['id']: row for row in cursor.fetchall()}
     return rows if content_id in rows else None
+
+
+def lock_content_names(cursor, directory, names):
+    """Serialize a repoint and post-commit deletion even when no item currently names the file."""
+    for name in sorted(set(filter(None, names))):
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"{directory}/{name}",))
 
 
 def lock_rows_sharing(cursor, content_id, names):
@@ -1179,6 +1197,24 @@ def get_submission(submission_id, cursor=None, for_update=False):
     return row
 
 
+def lock_submission_state(cursor, submission_id):
+    cursor.execute("SELECT status, updated_at FROM submissions WHERE id = %s FOR UPDATE", (submission_id,))
+    return cursor.fetchone()
+
+
+def lock_staging_directory(cursor, submission_id):
+    """Keep cleanup away from staged files whose submission is still being created."""
+    cursor.execute("SELECT pg_advisory_xact_lock(1, %s)", (submission_id,))
+
+
+def staging_directory_is_orphaned(cursor, submission_id):
+    cursor.execute("SELECT pg_try_advisory_xact_lock(1, %s) AS locked", (submission_id,))
+    if not cursor.fetchone()['locked']:
+        return False
+    cursor.execute("SELECT 1 FROM submissions WHERE id = %s", (submission_id,))
+    return cursor.fetchone() is None
+
+
 def get_submissions(statuses=None, user_id=None, offset=None, limit=None, oldest_first=False):
     """Submissions without their files, newest first unless oldest_first, as (rows, total)."""
     where_clauses = []
@@ -1311,6 +1347,9 @@ def delete_submission_file(submission_id, file_id, cursor=None):
 def move_screenshot(submission_id, file_id, offset, cursor=None):
     """Move a screenshot offset places (-1 up, 1 down); returns False if it can't move."""
     with _cursor(cursor) as cursor:
+        submission = lock_submission_state(cursor, submission_id)
+        if not submission or submission['status'] not in OPEN_STATUSES:
+            return False
         cursor.execute("""
             SELECT id FROM submission_files WHERE submission_id = %s AND kind = 'screenshot'
             ORDER BY position FOR UPDATE
@@ -1390,7 +1429,8 @@ def get_expired_submissions(days):
                 SELECT id FROM submissions
                 WHERE status IN ('rejected', 'withdrawn')
                   AND updated_at < NOW() - make_interval(days => %s)
-                  AND EXISTS (SELECT 1 FROM submission_files WHERE submission_id = submissions.id)
+                  AND EXISTS (SELECT 1 FROM submission_files
+                              WHERE submission_id = submissions.id AND token IS NOT NULL)
             """, (days,))
             return [row['id'] for row in cursor.fetchall()]
 
@@ -1400,7 +1440,7 @@ def get_expired_submissions(days):
 
 LOG_ACTIONS = (
     'approve', 'reject', 'reopen', 'show', 'hide', 'edit', 'replace', 'rename', 'repoint', 'remove', 'screenshots',
-    'takedown', 'restore',
+    'takedown', 'restore', 'update',
 )
 
 

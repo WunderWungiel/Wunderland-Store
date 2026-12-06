@@ -8,6 +8,7 @@ served content directory and never under the name the user sent. Publishing copi
 them to their final names under CONTENT_DIR.
 """
 import hashlib
+import json
 import logging
 import os
 import re
@@ -78,6 +79,10 @@ class PublishError(Exception):
     def __init__(self, message, problems=None):
         super().__init__(message)
         self.problems = problems or {}
+
+
+class UpdateFormConflict(Exception):
+    """The update form is stale or editing would leave a pending proposal unchanged."""
 
 
 # Reading forms
@@ -232,7 +237,7 @@ def _head(stream, length):
 def check_image(kind, head):
     """(error, warnings) for the first 24 bytes of an icon or screenshot."""
     if kind == 'icon':
-        if not head.startswith(PNG_SIGNATURE) or head[12:16] != b'IHDR':
+        if len(head) < 24 or not head.startswith(PNG_SIGNATURE) or head[12:16] != b'IHDR':
             return "The icon must be a PNG image.", []
         width, height = struct.unpack('>II', head[16:24])
         warnings = []
@@ -340,6 +345,20 @@ def submission_file_path(submission_id, row):
         return staged_file_path(submission_id, row)
     path = live_path(row['kind'], row['live_name'])
     return path if path and os.path.isfile(path) else None
+
+
+def live_row_for_item(row, item):
+    """Resolve a live reference only to a file still associated with its target item."""
+    if not item or item['taken_down_at']:
+        return None
+    kind, name = row['kind'], row['live_name']
+    if kind == 'screenshot':
+        names = {f"{item['screenshot_prefix']}{position}.jpg" for position in range(1, item['screenshot_count'] + 1)}
+        return row if name in names else None
+    name = item[ITEM_FILE_COLUMNS[kind]]
+    if not name or (kind == 'icon' and name == 'Store.png'):
+        return None
+    return dict(row, live_name=name, original_name=name)
 
 
 def snapshot_item(item):
@@ -575,6 +594,12 @@ def save_form(submission, form, files, user_id, fields, strict, *, cursor=None, 
 
         obsolete = []
         with db._cursor(cursor) as cursor:
+            if submission.get('base') is not None and not starting_update:
+                locked = db.lock_submission_state(cursor, submission_id)
+                if (not locked or locked['status'] not in db.OPEN_STATUSES
+                        or locked['updated_at'] != submission['updated_at']):
+                    raise UpdateFormConflict("This update changed while you were editing. Review it and try again.")
+
             def remove_row(file_id):
                 # None when another request removed it first.
                 row = db.delete_submission_file(submission_id, file_id, cursor)
@@ -601,6 +626,12 @@ def save_form(submission, form, files, user_id, fields, strict, *, cursor=None, 
                 obsolete.append(db.set_submission_file(
                     submission_id, kind, position, info['token'], info['original_name'], info['size'],
                     info['sha256'], user_id, cursor=cursor))
+            if strict and submission.get('base') is not None and not _update_edited(
+                    db.get_submission(submission_id, cursor=cursor)):
+                raise UpdateFormConflict("Change something before sending this update.")
+    except UpdateFormConflict as error:
+        delete_staged(submission_id, [info['token'] for _, _, _, info in staged])
+        return {'update': str(error)}, [], []
     except BaseException:
         delete_staged(submission_id, [info['token'] for _, _, _, info in staged])
         raise
@@ -649,6 +680,7 @@ def start_update(content_id, form, files, user_id, *, include_hidden=False, base
             values = {name: initial[name] for name in (*db.CONTENT_EDIT_COLUMNS, 'no_icon')}
             submission_id = db.create_submission(user_id, values, platforms=base['platforms'], cursor=cursor,
                                                  content_id=content_id, base=base)
+            db.lock_staging_directory(cursor, submission_id)
             for kind, position, name in _live_slots(base):
                 db.set_submission_file(submission_id, kind, position, None, name, base['sizes'][kind][name],
                                        None, user_id, cursor=cursor, live_name=name)
@@ -669,10 +701,13 @@ def start_update(content_id, form, files, user_id, *, include_hidden=False, base
 
 def send_for_review(submission_id):
     """Move a draft to pending if nothing is missing; returns what's missing."""
-    submission = db.get_submission(submission_id)
-    problems = missing(submission)
-    if not problems:
-        db.update_submission(submission_id, status='pending')
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        submission = db.get_submission(submission_id, cursor=cursor, for_update=True)
+        if not submission or submission['status'] != 'draft':
+            return {'update': "This submission is no longer a draft."}
+        problems = missing(submission)
+        if not problems:
+            db.update_submission(submission_id, status='pending', cursor=cursor)
     return problems
 
 
@@ -680,39 +715,51 @@ def copy_submission(submission, user_id):
     """A new draft with a submission's metadata and the staged files still kept ("Submit again")."""
     fields = {name: submission[name] for name in db.SUBMISSION_FIELDS if name != 'reviewer_note'}
     base = submission['base']
-    new_id = db.create_submission(user_id, fields, platforms=submission['platforms'],
-                                  content_id=submission['content_id'] if base is not None else None, base=base)
+    new_id = None
     try:
-        rows = [row for kind in ('file', 'addon', 'icon') if (row := submission['files'][kind])]
-        rows += submission['files']['screenshots']
-        for row in rows:
-            if row['live_name'] is not None:
-                db.set_submission_file(new_id, row['kind'], row['position'], None, row['original_name'],
-                                       row['size'], None, row['uploaded_by'], live_name=row['live_name'])
-                continue
-            path = staged_file_path(submission['id'], row)
-            if not path:
-                continue
-            with open(path, 'rb') as source:
-                info = stage_file(new_id, source, row['original_name'])
-            db.set_submission_file(new_id, row['kind'], row['position'], info['token'], info['original_name'],
-                                   info['size'], info['sha256'], row['uploaded_by'])
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            locked = db.lock_submission_state(cursor, submission['id'])
+            if not locked or locked['status'] != 'rejected' or locked['updated_at'] != submission['updated_at']:
+                raise UpdateFormConflict("This submission changed before it could be copied.")
+            new_id = db.create_submission(user_id, fields, platforms=submission['platforms'], cursor=cursor,
+                                          content_id=submission['content_id'] if base is not None else None, base=base)
+            db.lock_staging_directory(cursor, new_id)
+            rows = [row for kind in ('file', 'addon', 'icon') if (row := submission['files'][kind])]
+            rows += submission['files']['screenshots']
+            for row in rows:
+                if row['live_name'] is not None:
+                    db.set_submission_file(new_id, row['kind'], row['position'], None, row['original_name'],
+                                           row['size'], None, row['uploaded_by'], cursor=cursor,
+                                           live_name=row['live_name'])
+                    continue
+                path = staged_file_path(submission['id'], row)
+                if not path:
+                    continue
+                with open(path, 'rb') as source:
+                    info = stage_file(new_id, source, row['original_name'])
+                db.set_submission_file(new_id, row['kind'], row['position'], info['token'], info['original_name'],
+                                       info['size'], info['sha256'], row['uploaded_by'], cursor=cursor)
     except BaseException:
-        delete_staged(new_id)
-        db.delete_submission(new_id)
+        if new_id is not None:
+            delete_staged(new_id)
         raise
     return new_id
 
 
 def withdraw(submission):
     """Withdraw a pending submission; a draft is deleted with its files."""
-    if submission['status'] == 'draft':
-        db.delete_submission(submission['id'])
-        delete_staged(submission['id'])
-    elif submission['status'] == 'pending':
-        db.update_submission(submission['id'], status='withdrawn')
-    else:
-        raise ValueError(f"can't withdraw a submission that is {submission['status']}")
+    submission_id = submission['id']
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        locked = db.lock_submission_state(cursor, submission_id)
+        if not locked or locked['status'] != submission['status'] or locked['status'] not in db.OPEN_STATUSES:
+            return False
+        if locked['status'] == 'draft':
+            db.delete_submission(submission_id, cursor=cursor)
+        else:
+            db.update_submission(submission_id, status='withdrawn', cursor=cursor)
+    if locked['status'] == 'draft':
+        delete_staged(submission_id)
+    return True
 
 
 # Naming
@@ -885,6 +932,14 @@ def update_file_plan(submission, item, cursor=None):
     return plan
 
 
+def update_revision(submission, item, plan):
+    """A review form identifies the proposal, live state and destination names it showed."""
+    values = [submission['updated_at'].isoformat(), item['updated_at'].isoformat(),
+              snapshot_item(item), {kind: plan[kind]['name'] for kind in ITEM_FILE_COLUMNS},
+              plan['screenshots']['prefix']]
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
 def _line_changes(old, new):
     before, after = (old or '').splitlines(), (new or '').splitlines()
     lines = []
@@ -937,11 +992,14 @@ def update_changes(submission, item, plan=None):
 
 # Approval
 
-def approval_problems(submission, cursor=None):
+def approval_problems(submission, cursor=None, *, item=None, plan=None):
     """Everything that blocks approval, as {field: message}: what's missing, values
     that no longer validate, staged files that are gone or no longer valid, and final
     names that are invalid or taken."""
     problems = dict(missing(submission))
+    update = submission['base'] is not None
+    if update and item is None:
+        item = db.get_item(submission['content_id'], include_hidden=True)
 
     if submission.get('uid') and not normalize_uid(submission['uid']):
         problems['uid'] = "UID must be 0x followed by 8 hexadecimal digits."
@@ -952,7 +1010,8 @@ def approval_problems(submission, cursor=None):
 
     files = submission['files']
     rows = [row for kind in ('file', 'addon', 'icon') if (row := files[kind])] + files['screenshots']
-    if len(files['screenshots']) > setting('max_screenshots'):
+    if len(files['screenshots']) > setting('max_screenshots') and (
+            not update or len(files['screenshots']) > submission['base']['screenshot_count']):
         problems['screenshots'] = f"At most {setting('max_screenshots')} screenshots."
     for row in rows:
         field = SLOT_FIELDS[row['kind']]
@@ -960,8 +1019,14 @@ def approval_problems(submission, cursor=None):
             continue  # not published
         if row['live_name'] is not None:
             needs_source = row['kind'] == 'screenshot' or (row['kind'] == 'addon' and submission['addon_file_name'])
-            if needs_source and not submission_file_path(submission['id'], row):
-                problems[field] = f"{row['live_name']} is missing from the live item; remove or replace it."
+            live_row = live_row_for_item(row, item) if needs_source else None
+            if needs_source and (not live_row or not submission_file_path(submission['id'], live_row)):
+                if row['kind'] == 'screenshot':
+                    number = next((position for kind, position, name in _live_slots(submission['base'])
+                                   if kind == 'screenshot' and name == row['live_name']), row['position'])
+                    problems[field] = f"Screenshot {number} of the live item is missing; remove it from the update."
+                else:
+                    problems[field] = f"{row['live_name']} is missing from the live item; remove or replace it."
             continue
         path = staged_file_path(submission['id'], row)
         if not path:
@@ -972,9 +1037,14 @@ def approval_problems(submission, cursor=None):
             if error:
                 problems[field] = f"{row['original_name']}: {error}"
 
-    if submission.get('base') is not None:
-        if submission['content_id'] is None:
+    if update:
+        if item is None:
             problems['update'] = "The item no longer exists."
+        elif item['taken_down_at']:
+            problems['update'] = "This item is taken down. Restore it before applying this update."
+        else:
+            plan = plan if plan is not None else update_file_plan(submission, item, cursor)
+            problems.update(_update_name_problems(submission, item, plan, cursor))
         return problems
 
     chosen = names(submission, cursor)
@@ -991,6 +1061,57 @@ def approval_problems(submission, cursor=None):
         if slot['taken']:
             field = {'File': 'file_name', 'Extra file': 'addon_file_name'}.get(slot['label'], 'prefix')
             problems.setdefault(field, f"{slot['path']} is already taken.")
+    return problems
+
+
+def _update_name_problems(submission, item, plan, cursor):
+    from . import editing
+
+    problems = {}
+    requested = submission['addon_file_name']
+    if requested and (addon := plan['addon']['row']):
+        error = name_error('addon_file_name', requested)
+        if error:
+            problems['addon_file_name'] = error
+        elif extension(requested) != extension((plan['addon']['old'] if addon['live_name'] else
+                                                 addon['original_name']) or ''):
+            problems['addon_file_name'] = "The extra file name must have the same extension as the file."
+        elif requested == plan['addon']['old']:
+            if addon['token'] and plan['addon']['shared']:
+                problems['addon_file_name'] = f"{requested} is already used by another file slot."
+
+    main, addon = plan['file'], plan['addon']
+    if not main['name'] and not submission['latest_url']:
+        problems['file'] = "Upload a file or give a latest release URL."
+    if main['name'] and main['name'] == addon['name'] and (main['changed'] or addon['changed'] or requested):
+        problems.setdefault('addon_file_name', "The main and extra file need different names.")
+    if requested and requested == item['file']:
+        problems.setdefault('addon_file_name', f"{requested} is already used by the item's main file.")
+
+    for kind in ('file', 'addon', 'icon'):
+        slot = plan[kind]
+        if not slot['changed'] or not slot['name']:
+            continue
+        field = 'addon_file_name' if kind == 'addon' else SLOT_FIELDS[kind]
+        if not live_path(kind, slot['name']):
+            problems.setdefault(field, "The destination file name is invalid.")
+        elif slot['name'] != slot['old'] and not editing.name_is_free(SLOT_DIRECTORIES[kind], slot['name'], cursor):
+            problems.setdefault(field, f"{slot['name']} is already taken.")
+
+    screenshots = plan['screenshots']
+    if screenshots['changed'] and screenshots['rows']:
+        prefix = screenshots['prefix']
+        if not live_path('screenshot', editing.screenshot_name(prefix, 1)):
+            problems['screenshots'] = "The destination screenshot prefix is invalid."
+        elif prefix != item['screenshot_prefix'] and db.rows_using('screenshots', prefix, cursor=cursor):
+            problems['screenshots'] = f"Screenshot prefix {prefix} is already taken."
+        else:
+            first_new = len(screenshots['old']) + 1 if prefix == item['screenshot_prefix'] else 1
+            for number in range(first_new, len(screenshots['rows']) + 1):
+                name = editing.screenshot_name(prefix, number)
+                if os.path.lexists(editing.screenshot_path(prefix, number)):
+                    problems['screenshots'] = f"{name} is already taken."
+                    break
     return problems
 
 
@@ -1061,6 +1182,163 @@ def publish(submission_id, admin_id, visible=True):
 
     delete_staged(submission_id)
     return content
+
+
+def _write_staged(submission_id, row, destination_path):
+    """Copy the staged file while confirming that its recorded bytes are still present."""
+    source_path = staged_path(submission_id, row['token'])
+    created = False
+    try:
+        with open(source_path, 'rb') as source, open(destination_path, 'xb') as destination:
+            created = True
+            size, sha256 = _copy_hashing(source, destination)
+            if (size, sha256) != (row['size'], row['sha256']):
+                raise PublishError(f"{row['original_name']} has changed in staging. Upload it again.")
+    except BaseException:
+        if created:
+            _remove(destination_path)
+        raise
+    return size, sha256
+
+
+def _apply_file_slots(submission, plan, undo, after):
+    from . import editing
+
+    names, changes = {}, []
+    for kind, column in ITEM_FILE_COLUMNS.items():
+        slot = plan[kind]
+        if not slot['changed']:
+            continue
+        directory, field = SLOT_DIRECTORIES[kind], SLOT_FIELDS[kind]
+        old, new, row = slot['old'], slot['name'], slot['row']
+        size = sha256 = None
+        if new and row['token']:
+            def write(path):
+                return _write_staged(submission['id'], row, path)
+
+            size, sha256 = editing.install_file(directory, new, write, field, undo, after, replace=new == old)
+        elif new:
+            source = live_path(kind, old)
+            if not source or not os.path.isfile(source):
+                raise PublishError(f"{old or row['live_name']} is missing from the live item.")
+            editing.link_file(source, editing.content_path(directory, new), field, undo)
+            size = os.path.getsize(source)
+        if old and old != new:
+            editing.remove_unused_file(directory, old, after)
+        names[column] = new if new or kind != 'icon' else editing.DEFAULT_ICON
+        changes.append({'slot': kind, 'old_name': old, 'new_name': new, 'sha256': sha256, 'size': size})
+    return names, changes
+
+
+def _apply_screenshots(submission, item, shots, undo, after):
+    from . import editing
+
+    old_prefix, new_prefix = item['screenshot_prefix'], shots['prefix']
+    old_names = shots['old']
+    old_numbers = {name: number for number, name in enumerate(old_names, 1)}
+    mapping, prepared, changes = {}, {}, []
+    kept_names = {row['live_name'] for row in shots['rows']}
+    for number, row in enumerate(shots['rows'], 1):
+        new = editing.screenshot_name(new_prefix, number)
+        old = row['live_name']
+        size = sha256 = None
+        if old:
+            source = live_path('screenshot', old)
+            if not source or not os.path.isfile(source):
+                raise PublishError(f"{old} is missing from the live item.")
+            if new_prefix == old_prefix and old in old_numbers:
+                mapping[number] = old_numbers[old]
+            else:
+                prepared[new] = editing.prepare_link('screenshots', new, source, 'screenshots', undo, after)
+            size = os.path.getsize(source)
+        else:
+            temp, (size, sha256) = editing.prepare_file(
+                'screenshots', new, lambda path: _write_staged(submission['id'], row, path), undo, after)
+            prepared[new] = temp
+            # A staged replacement in the same position also records what it took the place of.
+            if number <= len(old_names) and old_names[number - 1] not in kept_names:
+                old = old_names[number - 1]
+        if old != new or sha256:
+            changes.append({'slot': 'screenshot', 'old_name': old, 'new_name': new, 'sha256': sha256, 'size': size})
+
+    if new_prefix == old_prefix and not shots['others']:
+        editing.renumber_screenshots(old_prefix, len(old_names), mapping, undo, after)
+    elif old_names:
+        editing.remove_unused_screenshots(old_prefix, len(old_names), after)
+    for name, temp in prepared.items():
+        editing.link_file(temp, editing.content_path('screenshots', name), 'screenshots', undo)
+
+    recorded = {change['old_name'] for change in changes} | kept_names
+    changes.extend({'slot': 'screenshot', 'old_name': name, 'new_name': None, 'sha256': None, 'size': None}
+                   for name in old_names if name not in recorded)
+    return {'screenshot_prefix': new_prefix, 'screenshot_count': len(shots['rows'])}, changes
+
+
+def apply_update(submission_id, admin_id, *, reviewed_revision=None):
+    """Approve a pending update against its current item, with one transaction and rollback journal."""
+    from . import editing
+
+    submission = db.get_submission(submission_id)
+    content_id = submission['content_id'] if submission else None
+    try:
+        with editing.file_transaction(content_id) as (cursor, undo, after):
+            submission = db.get_submission(submission_id, cursor=cursor, for_update=True)
+            if not submission or submission['base'] is None:
+                raise PublishError("This update no longer exists.")
+            if submission['status'] != 'pending':
+                raise PublishError(f"Only pending submissions can be approved; this one is {submission['status']}.")
+            content_id = submission['content_id']
+            before_lock = db.get_content_row(cursor, content_id)
+            if before_lock is None:
+                raise PublishError("The item no longer exists.")
+            before_plan = update_file_plan(submission, before_lock, cursor)
+            sharing = editing.sharing_names(before_lock)
+            for kind, directory in SLOT_DIRECTORIES.items():
+                if kind != 'screenshot':
+                    slot = before_plan[kind]
+                    sharing[directory].append(slot['name'])
+                    if slot['row']:
+                        sharing[directory].append(slot['row']['live_name'])
+            sharing['screenshots'].extend([before_plan['screenshots']['prefix'],
+                                           submission['base']['screenshot_prefix']])
+            if db.lock_rows_sharing(cursor, content_id, sharing) is None:
+                raise PublishError("The item no longer exists.")
+            item = db.lock_content(cursor, content_id)
+            if any(item[name] != before_lock[name] for name in db.CONTENT_NAME_COLUMNS):
+                raise PublishError("The item's files changed while approving. Check the update and try again.")
+            plan = update_file_plan(submission, item, cursor)
+            if any(plan[kind]['name'] != before_plan[kind]['name'] for kind in ITEM_FILE_COLUMNS) or (
+                    plan['screenshots']['prefix'] != before_plan['screenshots']['prefix']):
+                raise PublishError("A destination name changed while approving. Check the update and try again.")
+            problems = approval_problems(submission, cursor, item=item, plan=plan)
+            if problems:
+                raise PublishError("The update can't be approved yet.", problems)
+            if reviewed_revision is not None and reviewed_revision != update_revision(submission, item, plan):
+                raise PublishError("This update or the item changed after you opened the review. Check it and try again.")
+
+            changes = update_changes(submission, item, plan)
+            metadata = {change['key']: [change['old'], change['new']] for change in changes
+                        if change['key'] in (*db.CONTENT_EDIT_COLUMNS, 'platforms')}
+            new_names, files = _apply_file_slots(submission, plan, undo, after)
+            if plan['screenshots']['changed']:
+                screenshot_names, screenshot_changes = _apply_screenshots(
+                    submission, item, plan['screenshots'], undo, after)
+                new_names.update(screenshot_names)
+                files.extend(screenshot_changes)
+            values = {name: metadata[name][1] for name in db.CONTENT_EDIT_COLUMNS if name in metadata}
+            platforms = metadata['platforms'][1] if 'platforms' in metadata else None
+            db.update_content(content_id, values, platforms=platforms, cursor=cursor, names=new_names)
+            db.update_submission(submission_id, status='approved', reviewed_by=admin_id, cursor=cursor)
+            if files:
+                metadata['files'] = files
+            db.log(cursor, admin_id, 'update', content_id=content_id, submission_id=submission_id, changes=metadata)
+    except editing.FileError as error:
+        raise PublishError(str(error), error.fields) from error
+    except FileNotFoundError as error:
+        raise PublishError("A file disappeared while approving. Check the update and try again.") from error
+
+    delete_staged(submission_id)
+    return {'id': content_id}
 
 
 def _change_status(submission_id, admin_id, action, from_status, to_status, fields=None, changes=None):

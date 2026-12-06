@@ -36,9 +36,10 @@ from xml.etree import ElementTree as ET
 
 from flask import g
 from markupsafe import escape
+from psycopg.errors import LockNotAvailable
 from werkzeug.exceptions import HTTPException
 
-from wunderland import db, editing, helpers
+from wunderland import cli, db, editing, helpers
 from wunderland.app import app
 from wunderland.config import CONTENT_DIR, config
 
@@ -325,6 +326,7 @@ def run_submission_checks(run, ids):
                 admin, published_id = _run_admin_checks(run, ids, staging, content, client)
                 _run_update_checks(run, ids, admin, client, content)
                 _run_editing_checks(run, ids, admin, client, published_id, content)
+                _run_update_approval_checks(run, ids, admin, client, staging, content)
 
 
 def _run_update_checks(run, ids, admin, client, content):
@@ -368,6 +370,7 @@ def _run_update_checks(run, ids, admin, client, content):
               data={**fields, 'version': '2.0', 'description': 'Line one\nNew line', 'send': 'Send for review'})
     run.check(client, 'GET', '/submissions', 200, contains=f"Update to {item['title']}")
     run.check(admin, 'GET', '/admin/submissions', 200, contains=f'Update to #{content_id}')
+    run.check(admin, 'GET', '/admin/', 200, contains=f'Update to #{content_id}')
     review = f'/admin/submissions/{submission_id}'
     run.check(admin, 'GET', review, 200,
               contains=['Changes', 'Line two', 'New line', 'Update to', 'Edit item'],
@@ -383,8 +386,14 @@ def _run_update_checks(run, ids, admin, client, content):
               data={'csrf_token': csrf_token(client)})
     run.verify('withdrawing an update keeps its live rows', lambda: (
         db.get_submission(submission_id)['files']['file']['live_name'] == item['file']))
-    run.check(client, 'POST', path, 302, location='/submissions/',
-              data={**fields, 'version': '2.1'})
+    page = run.check(client, 'GET', path, 200, contains='update_snapshot')
+    signed_base = re.search(rb'name="update_snapshot" value="([^"]+)"', page.get_data())[1].decode()
+    try:
+        db.update_content(content_id, {'description': 'Changed after the form opened'})
+        run.check(client, 'POST', path, 302, location='/submissions/',
+                  data={**fields, 'version': '2.1', 'update_snapshot': signed_base})
+    finally:
+        db.update_content(content_id, {'description': item['description']})
     rejected = latest_submission_id()
     run.check(admin, 'POST', f'/admin/submissions/{rejected}/reject', 302, location='/admin/submissions',
               data={'csrf_token': csrf_token(admin), 'reason': 'Please test the new version.'})
@@ -394,6 +403,195 @@ def _run_update_checks(run, ids, admin, client, content):
     run.verify('submitting again copies live rows and keeps the original snapshot', lambda: (
         copied['status'] == 'draft' and copied['base'] == submission['base']
         and copied['files']['file']['live_name'] == item['file']) or copied)
+
+
+def _run_update_approval_checks(run, ids, admin, client, staging, content):
+    item = db.upload('Update smoke item', ids['category_id'], 'Publisher', '1.0', 'UpdateShared.png',
+                     'UpdateShots', 3, file='Update.sis', addon_file='UpdateShared.zip',
+                     description='Original description')
+    neighbor = db.upload('Update smoke neighbor', ids['category_id'], 'Publisher', '1.0', 'UpdateShared.png',
+                         'NeighborShots', 0, file='UpdateShared.zip')
+    content_id = item['id']
+    start = f'/content/{content_id}/update'
+
+    def file(directory, name):
+        return os.path.join(content, directory, name)
+
+    images = [jpeg(tag) for tag in (b'first', b'second', b'third', b'new')]
+    fixtures = {file('files', 'Update.sis'): b'old main',
+                file('files', 'UpdateShared.zip'): b'shared extra',
+                file('icons', 'UpdateShared.png'): png()}
+    fixtures.update({file('screenshots', f'UpdateShots{number}.jpg'): data
+                     for number, data in enumerate(images[:3], 1)})
+    for path, data in fixtures.items():
+        with open(path, 'xb') as destination:
+            destination.write(data)
+
+    fields = {'csrf_token': csrf_token(client), 'title': item['title'], 'category_id': str(ids['category_id']),
+              'publisher': item['publisher'], 'version': item['version'], 'description': item['description']}
+
+    def propose(**changes):
+        run.check(client, 'POST', start, 302, location='/submissions/', data={**fields, **changes})
+        return latest_submission_id()
+
+    def approve(submission_id, status=302, contains=None, **fields):
+        return run.check(admin, 'POST', f'/admin/submissions/{submission_id}/approve', status, contains=contains,
+                         data={'csrf_token': csrf_token(admin), **fields})
+
+    def live():
+        return db.get_item(content_id, include_hidden=True)
+
+    metadata = propose(version='2.0', description='Updated description')
+    review = run.check(admin, 'GET', f'/admin/submissions/{metadata}', 200, contains='reviewed_revision')
+    revision = re.search(rb'name="reviewed_revision" value="([^"]+)"', review.get_data())[1].decode()
+    db.update_content(content_id, {})
+    approve(metadata, 400, 'changed after you opened the review', reviewed_revision=revision)
+    set_visible(content_id, False)
+    with mock.patch.dict(config, {'notify_submitters': True}), mock.patch('wunderland.mail.send_email') as send:
+        approve(metadata)
+        run.verify('an update approval mails the submitter even when the item is hidden', lambda: (
+            send.call_count == 1 and 'Your update to' in send.call_args.args[1]))
+    run.verify('metadata approval updates the same item, preserves visibility and logs once', lambda: (
+        live()['id'] == content_id and live()['version'] == '2.0' and live()['description'] == 'Updated description'
+        and not live()['visible'] and live()['platforms'] == [] and live()['updated_at'] > item['updated_at']
+        and db.get_submission(metadata)['status'] == 'approved'
+        and [(action, target, changes) for action, _, target, changes in log_rows(metadata)] == [
+            ('update', content_id, {'version': ['1.0', '2.0'],
+                                   'description': ['Original description', 'Updated description']})]))
+    run.check(admin, 'GET', f'/admin/submissions/{metadata}', 200, contains='Update applied')
+    run.check(admin, 'GET', f'/admin/content/{content_id}', 200, contains='Update applied')
+    set_visible(content_id, True)
+    fields.update(version='2.0', description='Updated description')
+
+    combined = propose(file=upload('new.sis', b'new main'), addon_file_name='Renamed.zip',
+                       icon=upload('better.png', png(32, 32)), remove_screenshot='2',
+                       screenshots=upload('new.jpg', images[3]))
+    run.check(admin, 'GET', f'/admin/submissions/{combined}', 200,
+              contains=['Also used by', 'Renamed.zip', 'Keeps 1, 3', 'Removes 2', 'Adds 1 new'])
+    replace_file = os.replace
+    lock_during_undo = []
+
+    def check_undo_lock(source, destination):
+        if destination == file('files', 'Update.sis') and log_failure.called:
+            try:
+                with db.pool.connection() as connection, connection.cursor() as cursor:
+                    cursor.execute('SELECT id FROM content WHERE id = %s FOR UPDATE NOWAIT', (content_id,))
+            except LockNotAvailable:
+                lock_during_undo.append(True)
+        return replace_file(source, destination)
+
+    with mock.patch.object(db, 'log', side_effect=RuntimeError('smoke update rollback')) as log_failure, \
+            mock.patch.object(editing.os, 'replace', side_effect=check_undo_lock), \
+            mock.patch.dict(app.config, {'PROPAGATE_EXCEPTIONS': False}):
+        approve(combined, 500)
+    run.verify('a failed approval restores all original files and leaves the proposal pending', lambda: (
+        all(read(path) == data for path, data in fixtures.items()) and not os.path.exists(file('files', 'Renamed.zip'))
+        and live()['addon_file'] == 'UpdateShared.zip' and db.get_submission(combined)['status'] == 'pending'
+        and not no_temp_files(content) and lock_during_undo == [True]))
+    link_file = editing.link_file
+    collision = file('files', 'Renamed.zip')
+
+    def occupy_extra_name(source, destination, field, undo):
+        if destination == collision:
+            with open(collision, 'xb') as elsewhere:
+                elsewhere.write(b'other writer')
+        return link_file(source, destination, field, undo)
+
+    with mock.patch.object(editing, 'link_file', side_effect=occupy_extra_name):
+        approve(combined, 400, 'created in the meantime')
+    run.verify('a late destination collision rolls back earlier file changes without overwriting the new file',
+               lambda: (all(read(path) == data for path, data in fixtures.items())
+                        and read(collision) == b'other writer' and live()['addon_file'] == 'UpdateShared.zip'
+                        and db.get_submission(combined)['status'] == 'pending' and not no_temp_files(content)))
+    os.unlink(collision)
+    approve(combined)
+    run.verify('combined approval installs files, renumbers screenshots and preserves shared files', lambda: (
+        read(file('files', 'Update.sis')) == b'new main' and live()['file'] == 'Update.sis'
+        and live()['addon_file'] == 'Renamed.zip' and read(file('files', 'Renamed.zip')) == b'shared extra'
+        and read(file('files', db.get_item(neighbor['id'])['file'])) == b'shared extra'
+        and read(file('icons', 'UpdateShared.png')) == png() and live()['icon'] != 'UpdateShared.png'
+        and read(file('icons', live()['icon'])) == png(32, 32)
+        and [read(file('screenshots', name)) for name in live()['screenshots']] == [images[0], images[2], images[3]]
+        and not os.path.exists(os.path.join(staging, str(combined))) and not no_temp_files(content)))
+
+    invalid = propose(file=upload('next.sisx', b'sisx bytes'), addon_file=upload('next.zip', b'new addon'),
+                      addon_file_name='Collision.sis')
+    approve(invalid, 400, 'same extension')
+    run.check(admin, 'POST', f'/admin/submissions/{invalid}/naming', 302, location='#naming',
+              data={'csrf_token': csrf_token(admin), 'addon_file_name': 'UpdateShared.zip'})
+    approve(invalid, 400, 'already')
+    run.check(admin, 'POST', f'/admin/submissions/{invalid}/naming', 302, location='#naming',
+              data={'csrf_token': csrf_token(admin), 'addon_file_name': 'Custom.zip'})
+    approve(invalid)
+    run.verify('a different extension renames the main file and a custom extra file name is applied', lambda: (
+        live()['file'] == 'Update.sisx' and read(file('files', 'Update.sisx')) == b'sisx bytes'
+        and not os.path.exists(file('files', 'Update.sis')) and live()['addon_file'] == 'Custom.zip'
+        and read(file('files', 'Custom.zip')) == b'new addon' and not os.path.exists(file('files', 'Renamed.zip'))))
+
+    removed = propose(remove_addon='1', addon_file_name='Ignored.zip')
+    run.verify('removing the extra file clears the requested name', lambda: (
+        db.get_submission(removed)['addon_file_name'] is None))
+    approve(removed)
+    run.verify('approving extra file removal clears its published reference and file', lambda: (
+        live()['addon_file'] is None and not os.path.exists(file('files', 'Custom.zip'))))
+
+    automatic = propose(addon_file=upload('automatic.zip', b'automatic addon'), addon_file_name='')
+    approve(automatic)
+    run.verify('an empty extra file name uses automatic naming', lambda: (
+        live()['addon_file'] == 'UpdateShots_addon.zip'
+        and read(file('files', live()['addon_file'])) == b'automatic addon'))
+
+    rename_live = propose(addon_file_name='Kept.zip')
+    historical = file('files', live()['addon_file'])
+    os.rename(historical, file('files', 'Moved.zip'))
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.set_content_names(cursor, content_id, {'addon_file': 'Moved.zip'})
+    with open(historical, 'xb') as unrelated:
+        unrelated.write(b'unrelated bytes at the historical name')
+    addon_id = db.get_submission(rename_live)['files']['addon']['id']
+    run.check(client, 'GET', f'/submissions/{rename_live}/files/{addon_id}', 200, contains='automatic addon',
+              lacks='unrelated bytes')
+    approve(rename_live)
+    run.verify('a kept add-on rename uses the current item file', lambda: (
+        live()['addon_file'] == 'Kept.zip' and read(file('files', 'Kept.zip')) == b'automatic addon'
+        and read(historical) == b'unrelated bytes at the historical name'))
+
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.set_content_names(cursor, neighbor['id'], {'screenshot_prefix': 'UpdateShots', 'screenshot_count': 3})
+    split = propose(remove_screenshot='2')
+    approve(split)
+    run.verify('changing shared screenshots splits the prefix and preserves the other item', lambda: (
+        live()['screenshot_prefix'] != 'UpdateShots'
+        and [read(file('screenshots', name)) for name in live()['screenshots']] == [images[0], images[3]]
+        and [read(file('screenshots', name)) for name in db.get_item(neighbor['id'])['screenshots']]
+        == [images[0], images[2], images[3]] and not no_temp_files(content)))
+
+    missing_shot = file('screenshots', live()['screenshots'][0])
+    os.unlink(missing_shot)
+    broken = propose(version='2.1')
+    approve(broken, 400, 'Screenshot 1 of the live item is missing')
+    with open(missing_shot, 'xb') as destination:
+        destination.write(images[0])
+    approve(broken)
+    fields['version'] = '2.1'
+
+    to_url = propose(remove_file='1', latest_url='https://example.com/latest')
+    approve(to_url)
+    run.verify('an update can switch from a main file to a latest release URL', lambda: (
+        live()['file'] is None and live()['latest_url'] == 'https://example.com/latest'
+        and not os.path.exists(file('files', 'Update.sisx'))))
+    to_file = propose(file=upload('restored.sis', b'back to a file'), latest_url='')
+    approve(to_file)
+    run.verify('an update can switch from a latest release URL back to a main file', lambda: (
+        live()['latest_url'] is None and read(file('files', live()['file'])) == b'back to a file'))
+
+    orphan = propose(version='3.0')
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute('DELETE FROM content WHERE id = %s', (content_id,))
+    approve(orphan, 400, 'The item no longer exists')
+    run.verify('a deleted target leaves a pending update with its snapshot', lambda: (
+        db.get_submission(orphan)['status'] == 'pending' and db.get_submission(orphan)['content_id'] is None
+        and db.get_submission(orphan)['base'] is not None))
 
 
 def _run_submission_checks(run, ids, staging, content):
@@ -756,20 +954,27 @@ def _run_admin_checks(run, ids, staging, content, user):
     run.check(admin, 'POST', f'/admin/submissions/{ignored_id}/reject', 302, data={
         'csrf_token': csrf_token(admin), 'reason': 'Smoke sweep'})
     backdate_submissions([copy_id, ignored_id], 40)
-    for name in ('999999', '0999999', 'notes'):
+    for name in ('999998', '999999', '0999999', 'notes'):
         os.mkdir(os.path.join(staging, name))
         with open(os.path.join(staging, name, 'leftover'), 'wb') as leftover:
             leftover.write(b'leftover')
     # Temp files a crash left in the content directory: only old ones in editing.py's format go.
     temp_names = {'old': '.Old.sis.0123456789abcdef.tmp', 'fresh': '.Fresh.sis.0123456789abcdef.tmp',
                   'other': '.notes.tmp'}
+    now = time.time()
     for key, name in temp_names.items():
         with open(os.path.join(content, 'files', name), 'xb') as temp:
             temp.write(b'temp')
-        if key != 'fresh':
-            two_days_ago = time.time() - 2 * 24 * 60 * 60
-            os.utime(os.path.join(content, 'files', name), (two_days_ago, two_days_ago))
-    result = app.test_cli_runner().invoke(args=['clean'])
+        timestamp = now + 2 * cli.TEMP_FILE_AGE if key == 'fresh' else now - 2 * cli.TEMP_FILE_AGE
+        os.utime(os.path.join(content, 'files', name), (timestamp, timestamp))
+    run.verify('temp cleanup keeps a fresh backup with old file bytes', lambda: (
+        cli.sweep_content_temp_files() == 0 and os.path.exists(os.path.join(content, 'files', temp_names['old']))))
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.lock_staging_directory(cursor, 999998)
+        with mock.patch.object(cli.time, 'time', return_value=now + 2 * cli.TEMP_FILE_AGE):
+            result = app.test_cli_runner().invoke(args=['clean'])
+        run.verify('clean preserves staging reserved by an uncommitted submission', lambda: (
+            os.path.isdir(os.path.join(staging, '999998'))))
     left = set(os.listdir(os.path.join(content, 'files')))
     run.verify('flask clean deletes old temp files in the content directory', lambda: (
         temp_names['old'] not in left and {temp_names['fresh'], temp_names['other']} <= left) or sorted(left))

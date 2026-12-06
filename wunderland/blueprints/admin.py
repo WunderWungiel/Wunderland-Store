@@ -53,6 +53,7 @@ ACTION_LABELS = {
     'hide': "Hidden", 'edit': "Edited", 'replace': "File replaced", 'rename': "File renamed",
     'repoint': "File name changed", 'remove': "File removed", 'screenshots': "Screenshots changed",
     'takedown': "Taken down", 'restore': "Restored after a takedown",
+    'update': "Update applied",
 }
 
 
@@ -88,7 +89,11 @@ def describe_changes(action, changes):
         return lines
     lines = []
     for key, value in changes.items():
-        if isinstance(value, list) and len(value) == 2:
+        if action == 'update' and key == 'files':
+            for entry in value:
+                label = uploads.FILE_LABELS[entry['slot']]
+                lines.append(f"{label}: {_change_value(entry['old_name'])} → {_change_value(entry['new_name'])}")
+        elif isinstance(value, list) and len(value) == 2:
             lines.append(f"{change_label(key)}: {_change_value(value[0])} → {_change_value(value[1])}")
         else:
             lines.append(f"{change_label(key)}: {_change_value(value)}")
@@ -114,6 +119,7 @@ def render_review(submission, errors=None, status=200):
     if not update:
         warnings += uploads.name_warnings(submission)
     content = db.get_item(submission['content_id'], include_hidden=True)
+    plan = uploads.update_file_plan(submission, content) if update and content and editable else None
     return render_template(
         "admin/review.html",
         submission=submission,
@@ -123,8 +129,9 @@ def render_review(submission, errors=None, status=200):
         naming=naming_values(submission),
         names=uploads.names(submission) if not update else {},
         final_paths=uploads.final_paths(submission) if not update else [],
-        changes=uploads.update_changes(submission, content) if update and submission['status'] != 'approved' else [],
-        problems=uploads.approval_problems(submission) if submission['status'] == 'pending' else {},
+        changes=uploads.update_changes(submission, content, plan) if update and submission['status'] != 'approved' else [],
+        problems=uploads.approval_problems(submission, item=content, plan=plan) if submission['status'] == 'pending' else {},
+        update_revision=uploads.update_revision(submission, content, plan) if plan else None,
         review_warnings=warnings,
         content=content,
         history=history(submission_id=submission['id']),
@@ -154,7 +161,8 @@ def back(submission_id, anchor=None):
 @admin_required
 def dashboard():
     counts = {status: db.count_submissions([status]) for status in ('pending', 'draft')}
-    return render_template("admin/dashboard.html", counts=counts)
+    pending, _ = db.get_submissions(statuses=('pending',), limit=5, oldest_first=True)
+    return render_template("admin/dashboard.html", counts=counts, pending=pending)
 
 
 @admin.route("/submissions")
@@ -189,7 +197,7 @@ def metadata(submission_id):
     flash_messages(notices, warnings)
     if errors:
         flash("Some fields weren't saved; see below.", "danger")
-        return render_review(db.get_submission(submission_id), errors, 400)
+        return render_review(get_submission_or_404(submission_id), errors, 400)
     flash("Saved.", "success")
     return back(submission_id, 'metadata')
 
@@ -208,7 +216,12 @@ def naming(submission_id):
     if errors:
         flash("The names weren't saved; see below.", "danger")
         return render_review(submission, errors, 400)
-    db.update_submission(submission_id, values)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        locked = db.lock_submission_state(cursor, submission_id)
+        if not locked or locked['status'] not in EDITABLE_STATUSES or locked['updated_at'] != submission['updated_at']:
+            flash("This submission changed before the names could be saved.", "danger")
+            return back(submission_id, 'naming')
+        db.update_submission(submission_id, values, cursor=cursor)
     flash("Names saved.", "success")
     return back(submission_id, 'naming')
 
@@ -226,7 +239,7 @@ def files(submission_id):
     flash_messages(notices, warnings)
     if errors:
         flash("Not every file was saved; see below.", "danger")
-        return render_review(db.get_submission(submission_id), errors, 400)
+        return render_review(get_submission_or_404(submission_id), errors, 400)
     flash("Files updated.", "success")
     return back(submission_id, 'files')
 
@@ -246,15 +259,23 @@ def move_screenshot(submission_id, file_id):
 @admin.route("/submissions/<int:submission_id>/approve", methods=['POST'])
 @admin_required
 def approve(submission_id):
-    get_submission_or_404(submission_id)
+    submission = get_submission_or_404(submission_id)
+    update = submission['base'] is not None
     visible = not request.form.get('hide')
     try:
-        content = uploads.publish(submission_id, g.user['id'], visible=visible)
+        if update:
+            content = uploads.apply_update(submission_id, g.user['id'],
+                                          reviewed_revision=request.form.get('reviewed_revision'))
+        else:
+            content = uploads.publish(submission_id, g.user['id'], visible=visible)
     except uploads.PublishError as error:
         flash(str(error), "danger")
         return render_review(get_submission_or_404(submission_id), error.problems, 400)
     notify.submission_reviewed(submission_id)
-    flash("Published." if visible else "Published, hidden: only admins can see it until you show it.", "success")
+    if update:
+        flash("Update applied.", "success")
+    else:
+        flash("Published." if visible else "Published, hidden: only admins can see it until you show it.", "success")
     return redirect(url_for('store.item', content_id=content['id']))
 
 
@@ -310,16 +331,12 @@ def preview_item(submission, content=None):
     submission_id = submission['id']
     files = submission['files']
 
-    def file_url(row, kind=None):
-        if not row:
-            return None
-        current = plan[kind]['name'] if plan and kind and not plan[kind]['changed'] else None
-        return url_for('submit.file', submission_id=submission_id, file_id=row['id'],
-                       current=1 if current and current != row['live_name'] else None)
+    def file_url(row):
+        return url_for('submit.file', submission_id=submission_id, file_id=row['id']) if row else None
 
     plan = uploads.update_file_plan(submission, content) if content else None
     if uploads.has_icon(submission) and (not plan or plan['icon']['name']):
-        icon_url = file_url(files['icon'], 'icon')
+        icon_url = file_url(files['icon'])
     elif uploads.shows_icons(submission):
         icon_url = url_for('content', filename='icons/Store.png')  # what approval falls back to
     else:
@@ -341,8 +358,8 @@ def preview_item(submission, content=None):
                    for platform_id in submission['platforms']],
         file=file_name,
         size=size,
-        file_url=file_url(files['file'], 'file') if file_name else None,
-        addon_url=file_url(files['addon'], 'addon') if not plan or plan['addon']['name'] else None,
+        file_url=file_url(files['file']) if file_name else None,
+        addon_url=file_url(files['addon']) if not plan or plan['addon']['name'] else None,
         icon_url=icon_url,
         screenshots=[row['original_name'] for row in files['screenshots']],
         screenshot_urls=[file_url(row) for row in files['screenshots']],
@@ -401,7 +418,7 @@ def preview_images(submission_id):
 def show(submission_id):
     """Make the item of an approved, hidden submission visible."""
     submission = get_submission_or_404(submission_id)
-    if submission['status'] != 'approved' or not submission['content_id']:
+    if submission['base'] is not None or submission['status'] != 'approved' or not submission['content_id']:
         abort(404)
     item = db.get_item(submission['content_id'], include_hidden=True)
     if item and item['taken_down_at']:

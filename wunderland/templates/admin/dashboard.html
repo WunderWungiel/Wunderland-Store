@@ -14,6 +14,14 @@
                             <tr><th><a href="{{ url_for('admin.submissions', status='draft') }}">Drafts not sent yet</a></th><td>{{ counts['draft'] }}</td></tr>
                             <tr><th><a href="{{ url_for('admin.content_list') }}">Published content</a></th><td><a href="{{ url_for('admin.content_list', missing=1) }}">With missing files</a> · <a href="{{ url_for('admin.content_list', visibility='hidden') }}">Hidden</a></td></tr>
                         </table>
+                        {% if pending %}
+                        <ul>
+                            {% for submission in pending %}
+                            <li><a href="{{ url_for('admin.review', submission_id=submission['id']) }}">{{ submission['title'] }}</a>
+                                {% if submission['base'] %} · {{ 'Update to #' ~ submission['content_id'] if submission['content_id'] else 'Update to a deleted item' }}{% endif %}</li>
+                            {% endfor %}
+                        </ul>
+                        {% endif %}
                         <p><a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
                     </div>
 

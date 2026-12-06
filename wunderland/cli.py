@@ -31,8 +31,11 @@ def clean():
 
     expired = db.get_expired_submissions(setting('submission_retention_days'))
     for submission_id in expired:
-        uploads.delete_staged(submission_id)
-        db.delete_submission_files(submission_id)
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            submission = db.lock_submission_state(cursor, submission_id)
+            if submission and submission['status'] in ('rejected', 'withdrawn'):
+                uploads.delete_staged(submission_id)
+                db.delete_submission_files(submission_id, cursor=cursor)
 
     orphans = sweep_orphaned_staging()
     logger.info("Deleted %d stale drafts, the staged files of %d rejected or withdrawn submissions "
@@ -61,13 +64,16 @@ def sweep_content_temp_files():
         except FileNotFoundError:
             continue
         for entry in entries:
-            if (TEMP_FILE_PATTERN.fullmatch(entry.name) and entry.is_file(follow_symlinks=False)
-                    and entry.stat(follow_symlinks=False).st_mtime < cutoff):
-                try:
+            if not TEMP_FILE_PATTERN.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                # Renames and hard links keep the old bytes' mtime, even when the backup is new.
+                stat = entry.stat(follow_symlinks=False)
+                if max(stat.st_mtime, stat.st_ctime) < cutoff:
                     os.remove(entry.path)
                     removed += 1
-                except FileNotFoundError:
-                    pass
+            except FileNotFoundError:
+                pass
     return removed
 
 
@@ -78,12 +84,13 @@ def sweep_orphaned_staging():
     except FileNotFoundError:
         return 0
     # Only names submission_dir() would make, so "007" or "²" can't point it at another directory.
-    candidates = [int(name) for name in names if re.fullmatch(r"[1-9][0-9]*", name)
-                  and os.path.isdir(os.path.join(uploads.SUBMISSIONS_DIR, name))]
-    # Read after listing: a submission's row is committed before its directory is made,
-    # so a directory created in between still finds its row.
+    candidates = {int(name) for name in names if re.fullmatch(r"[1-9][0-9]{0,9}", name)
+                  and int(name) < 2**31 and os.path.isdir(os.path.join(uploads.SUBMISSIONS_DIR, name))}
     known = db.get_submission_ids()
-    orphans = [submission_id for submission_id in candidates if submission_id not in known]
-    for submission_id in orphans:
-        uploads.delete_staged(submission_id)
-    return len(orphans)
+    removed = 0
+    for submission_id in candidates - known:
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            if db.staging_directory_is_orphaned(cursor, submission_id):
+                uploads.delete_staged(submission_id)
+                removed += 1
+    return removed

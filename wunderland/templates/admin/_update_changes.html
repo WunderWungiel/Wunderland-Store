@@ -9,7 +9,7 @@
                 {% if change['removed'] %} · Removes {{ change['removed']|join(', ') }}{% endif %}
                 {% if change['added'] %} · Adds {{ change['added'] }} new{% endif %}
                 {% for row in change['rows'] %}
-                <a href="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}"><img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" height="48" alt="{{ row['original_name'] }}"/></a>
+                <a href="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" title="Saved as {{ change['prefix'] }}{{ loop.index }}.jpg"><img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" height="48" alt="{{ row['original_name'] }}"/></a>
                 {% endfor %}
             {% elif change['key'] in ('file', 'addon', 'icon') %}
                 {{ change['old'] or '(none)' }}{% if change['size'] is not none %} ({{ change['size'] | naturalsize }}){% endif %}

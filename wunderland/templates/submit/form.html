@@ -25,6 +25,7 @@
                         <p class="hint">It's waiting for review, so changes that would leave something required empty aren't saved.</p>
                         {% endif %}
                         {{ m.still_missing_list(still_missing) }}
+                        {% if 'update' in errors and 'update' not in still_missing %}{{ m.error('update') }}{% endif %}
                         {% elif not initial %}
                         <p>Share an app, game or theme. A reviewer checks every upload before it appears in the store. Fields marked <span class="mark">*</span> are required.</p>
                         {% endif %}

@@ -207,6 +207,8 @@ def edit(submission_id):
     flash_messages(notices, warnings)
     submission = db.get_submission(submission_id)
 
+    if not submission:
+        abort(404)
     if errors:
         return render_form(submission, errors, 400)
 
@@ -232,7 +234,9 @@ def withdraw(submission_id):
     if submission['status'] not in db.OPEN_STATUSES:
         flash("Only drafts and submissions waiting for review can be withdrawn.", "danger")
         return redirect(url_for('.view', submission_id=submission_id))
-    uploads.withdraw(submission)
+    if not uploads.withdraw(submission):
+        flash("This submission changed before it could be withdrawn.", "danger")
+        return redirect(url_for('.submissions'))
     flash("Draft deleted." if submission['status'] == 'draft' else "Submission withdrawn.", "success")
     return redirect(url_for('.submissions'))
 
@@ -250,6 +254,9 @@ def again(submission_id):
         return redirect(url_for('.view', submission_id=submission_id))
     try:
         new_id = uploads.copy_submission(submission, g.user['id'])
+    except uploads.UpdateFormConflict as error:
+        flash(str(error), "danger")
+        return redirect(url_for('.submissions'))
     except UniqueViolation as error:
         if error.diag.constraint_name != 'submissions_open_update_idx':
             raise
@@ -269,15 +276,9 @@ def file(submission_id, file_id):
     files = submission['files']
     rows = [row for kind in ('file', 'addon', 'icon') if (row := files[kind])] + files['screenshots']
     row = next((row for row in rows if row['id'] == file_id), None)
-    if row and row['live_name'] is not None and submission['content_id'] is None:
-        abort(404)
-    if (row and row['live_name'] is not None and row['kind'] in uploads.ITEM_FILE_COLUMNS
-            and request.args.get('current') == '1' and is_admin()):
+    if row and row['live_name'] is not None:
         item = db.get_item(submission['content_id'], include_hidden=True)
-        name = item[uploads.ITEM_FILE_COLUMNS[row['kind']]] if item and not item['taken_down_at'] else None
-        if not name:
-            abort(404)
-        row = dict(row, live_name=name, original_name=name)
+        row = uploads.live_row_for_item(row, item)
     path = uploads.submission_file_path(submission_id, row) if row else None
     if not path:
         abort(404)

@@ -32,6 +32,7 @@
                         </table>
 
                         {% for warning in review_warnings %}<div class="alert alert-warning">{{ warning }}</div>{% endfor %}
+                        {{ m.error('update') }}
                         {% if problems %}
                         <div class="missing">
                             <b>Blocking approval:</b>
@@ -181,6 +182,7 @@
                         <form action="{{ url_for('admin.approve', submission_id=submission['id']) }}" method="post" class="Form">
                             <fieldset>
                                 {{ csrf() }}
+                                {% if update_revision %}<input type="hidden" name="reviewed_revision" value="{{ update_revision }}"/>{% endif %}
                                 {% if not base %}<label class="forCheckbox"><input type="checkbox" name="hide" value="1"/> Approve hidden, to check the item page first</label>{% endif %}
                                 <input type="submit" class="Btn" value="Approve"/>
                             </fieldset>

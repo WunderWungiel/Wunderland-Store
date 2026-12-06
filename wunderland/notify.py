@@ -20,18 +20,25 @@ def submission_reviewed(submission_id):
     if not submission or not submission['submitter_email'] or submission['user_id'] == submission['reviewed_by']:
         return
 
-    title = submission['title']
+    update = submission['base'] is not None
+    title = submission['base']['title'] if update else submission['title']
     if submission['status'] == 'approved':
         content = db.get_item(submission['content_id']) if submission['content_id'] else None
-        if not content:  # hidden, or deleted since
+        if not content and not update:  # a hidden new item is announced once it is shown
             return
-        url = external_url_for('store.item', content_id=content['id'])
-        subject = f"{title} is in Wunderland Store"
-        lines = [f"Your submission \"{title}\" was approved and is now in the store:", url]
+        url = (external_url_for('store.item', content_id=content['id']) if content else
+               external_url_for('submit.view', submission_id=submission_id))
+        if update:
+            subject = f"Your update to {title} was approved"
+            lines = [f'Your update to "{title}" was approved.', url]
+        else:
+            subject = f"{title} is in Wunderland Store"
+            lines = [f"Your submission \"{title}\" was approved and is now in the store:", url]
     elif submission['status'] == 'rejected':
         url = external_url_for('submit.view', submission_id=submission_id)
-        subject = f"{title} wasn't accepted"
-        lines = [f"Your submission \"{title}\" wasn't accepted. The reviewer wrote:", "",
+        subject = f"Your update to {title} wasn't accepted" if update else f"{title} wasn't accepted"
+        proposal = "update to" if update else "submission"
+        lines = [f"Your {proposal} \"{title}\" wasn't accepted. The reviewer wrote:", "",
                  submission['reviewer_note'] or '', "",
                  "You can see it, and submit it again with changes, here:", url]
     else:

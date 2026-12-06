@@ -171,6 +171,8 @@ def users_of(rows, directory, name, exclude_id):
 
 
 def name_is_free(directory, name, cursor=None):
+    if directory == 'icons' and name == DEFAULT_ICON:
+        return False
     return not os.path.lexists(content_path(directory, name)) and not db.rows_using(directory, name, cursor=cursor)
 
 
@@ -202,8 +204,10 @@ def _write_new(path, storage):
 def _remove_if_unused(directory, name):
     """After a commit: delete a file that no item names any more (asked again, in case another admin
     pointed an item at it since)."""
-    if not db.rows_using(directory, name):
-        _remove(content_path(directory, name))
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.lock_content_names(cursor, directory, [name])
+        if not db.rows_using(directory, name, cursor=cursor):
+            _remove(content_path(directory, name))
 
 
 def _temp_path(directory, name):
@@ -230,6 +234,20 @@ def link_file(source, destination, field, undo):
     undo.append(lambda: _remove(destination))
 
 
+def prepare_file(directory, name, write, undo, after):
+    """Write beside the destination, keeping the temporary file until commit or rollback."""
+    temp = _temp_path(directory, name)
+    result = write(temp)
+    undo.append(lambda: _remove(temp))
+    after.append(lambda: _remove(temp))
+    return temp, result
+
+
+def prepare_link(directory, name, source, field, undo, after):
+    temp, _ = prepare_file(directory, name, lambda path: _link(source, path, field), undo, after)
+    return temp
+
+
 def install_file(directory, name, write, field, undo, after, *, replace=False):
     """Write a new file, optionally swapping it in place with a rollback copy of the old one."""
     path = content_path(directory, name)
@@ -241,9 +259,7 @@ def install_file(directory, name, write, field, undo, after, *, replace=False):
         undo.append(lambda: _remove(path))
         return result
 
-    temp = _temp_path(directory, name)
-    result = write(temp)
-    undo.append(lambda: _remove(temp))
+    temp, result = prepare_file(directory, name, write, undo, after)
     if os.path.lexists(path):
         backup = _temp_path(directory, name)
         link_file(path, backup, field, undo)
@@ -252,7 +268,6 @@ def install_file(directory, name, write, field, undo, after, *, replace=False):
         after.append(lambda: _remove(backup))
     else:
         link_file(temp, path, field, undo)
-        after.append(lambda: _remove(temp))
     return result
 
 
@@ -262,18 +277,20 @@ def remove_unused_file(directory, name, after):
 
 
 @contextmanager
-def file_changes(content_id):
-    """Reverse file changes on failure and run cleanup after the caller commits."""
+def file_transaction(content_id):
+    """Keep row locks through file rollback and run cleanup after committing."""
     undo, after = [], []
-    try:
-        yield undo, after
-    except BaseException:
-        for action in reversed(undo):
-            try:
-                action()
-            except OSError:
-                logger.exception("Could not undo a file change for item %s", content_id)
-        raise
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        try:
+            yield cursor, undo, after
+            connection.commit()
+        except BaseException:
+            for action in reversed(undo):
+                try:
+                    action()
+                except OSError:
+                    logger.exception("Could not undo a file change for item %s", content_id)
+            raise
     for action in after:
         action()
 
@@ -287,14 +304,17 @@ def _transaction(content_id, directory, names, work):
     """
     # Every item without an icon uses the default; it's never renamed or replaced, so needs no lock.
     names = [name for name in names if name and name != DEFAULT_ICON]
-    return _locked(content_id, lambda cursor: db.lock_rows_using(cursor, content_id, directory, names), work)
+    def lock(cursor):
+        db.lock_content_names(cursor, directory, names)
+        return db.lock_rows_using(cursor, content_id, directory, names)
+
+    return _locked(content_id, lock, work)
 
 
 def _locked(content_id, lock, work, taken_down_ok=False):
     """_transaction with lock(cursor) choosing the rows to lock."""
     try:
-        with file_changes(content_id) as (undo, after), db.pool.connection() as connection, \
-                connection.cursor() as cursor:
+        with file_transaction(content_id) as (cursor, undo, after):
             rows = lock(cursor)
             if rows is None:
                 return None
@@ -547,6 +567,17 @@ def renumber_screenshots(prefix, count, mapping, undo, after):
         after.append(lambda temp=temps[old]: _remove(temp))
 
 
+def remove_unused_screenshots(prefix, count, after):
+    def remove_old():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            db.lock_content_names(cursor, 'screenshots', [prefix])
+            if prefix and not db.rows_using('screenshots', prefix, cursor=cursor):
+                for number in range(1, count + 1):
+                    _remove(screenshot_path(prefix, number))
+
+    after.append(remove_old)
+
+
 def save_screenshots(content_id, action, form, files, admin_id, number=None):
     """One action of the Screenshots section:
 
@@ -714,11 +745,7 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
             db.log(cursor, admin_id, 'rename', content_id=target, changes={
                 'slot': 'screenshots', 'old_name': prefix, 'new_name': new})
 
-        def remove_old():
-            if prefix and not db.rows_using('screenshots', prefix):
-                for n in range(1, count + 1):
-                    _remove(screenshot_path(prefix, n))
-        after.append(remove_old)
+        remove_unused_screenshots(prefix, count, after)
         return {}, f"Screenshots renamed to the prefix {new}" + (
             f" for {len(ids)} items." if len(ids) > 1 else "."), []
 
@@ -753,7 +780,7 @@ def item_files(row):
     return found
 
 
-def _sharing_names(row):
+def sharing_names(row):
     return {'files': [row['file'], row['addon_file']], 'icons': [current_name('icon', row)],
             'screenshots': [row['screenshot_prefix']]}
 
@@ -866,7 +893,7 @@ def take_down(content_id, reason, admin_id):
         return moved
 
     def lock(cursor):
-        return db.lock_rows_sharing(cursor, content_id, _sharing_names(item))
+        return db.lock_rows_sharing(cursor, content_id, sharing_names(item))
 
     result = _locked(content_id, lock, work, taken_down_ok=True)
     if result is None or isinstance(result, dict):
@@ -908,7 +935,7 @@ def restore(content_id, admin_id):
         return restored
 
     def lock(cursor):
-        return db.lock_rows_sharing(cursor, content_id, _sharing_names(item))
+        return db.lock_rows_sharing(cursor, content_id, sharing_names(item))
 
     result = _locked(content_id, lock, work, taken_down_ok=True)
     if result is None or isinstance(result, dict):
