@@ -14,6 +14,7 @@
                     <table class="contentList" cellspacing="0" width="100%">
                         {% for post in posts %}
                         <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail noIcon"></td>
                             <td class="contentType">
                                 <h2 class="title">
                                     <a href="{{ url_for('admin.news_edit', news_id=post['id']) }}">{{ post['title'] }}</a>
