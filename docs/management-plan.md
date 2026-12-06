@@ -422,9 +422,10 @@ Worked out in [management-phase2.md](management-phase2.md), which supersedes thi
 
 ### Phase 3: update submissions from users
 
-A user submits a new version of an existing item ("Submit an update" on the item page). It's a submission with
-`content_id` set from the start; the review page shows a diff against the live item, and approval applies it as a
-phase 2 edit (replace the file, bump the version) instead of creating a new item.
+Implemented. A signed-in user can propose changes to an existing item's metadata and files from **Submit an update**.
+The proposal uses the existing submission queue and carries a snapshot of the item. Review shows changes against the
+current item, and approval applies them to that item. See [the Phase 3 design](management-phase3.md) and
+`db/migrations/008_updates.sql` for existing databases.
 
 ### Phase 4: news
 

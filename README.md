@@ -57,6 +57,14 @@ A large upload passes through disk several times: nginx buffers the request body
 
 `flask clean` (the daily `clean` service in Docker) deletes drafts unchanged for `draft_retention_days`, the staged files of submissions rejected or withdrawn more than `submission_retention_days` ago (the submission itself stays, with its reason), staging directories whose submission no longer exists, and temp files older than a day that an interrupted edit left in `content/`.
 
+### Proposing updates
+
+Signed-in users can choose **Submit an update** on a visible item and propose changes to its metadata or files. The form starts with the published values. You can rename an extra file without uploading it again, and the same draft and pending-submission limit applies.
+
+Admins review the changes against the current item, with a warning on fields that changed since the form was opened. Approval updates the existing item and preserves its visibility. When a replacement file or a changed screenshot prefix is shared, approval gives the proposed files their own names so the other items keep their files.
+
+Apply `db/migrations/008_updates.sql` once before starting the new code on an existing database. The migration header has the Docker command.
+
 ## Editing published content
 
 Admins find every item, hidden ones too, under **Published content** in `/admin/` (`/admin/content`), with search and filters, including one for items whose files are missing on disk. An item's edit page (also linked from the item page) changes its metadata, hides or shows it, and manages its files and screenshots:
@@ -134,3 +142,4 @@ Later migrations in `db/migrations/` are applied the same way, in order, to a da
 - `003_hash_session_tokens.sql` stores web session tokens as SHA-256 hashes. Everyone stays logged in. Apply it before starting the new code, which no longer reads the old column.
 - `004_api_tokens.sql` adds the `api_tokens` table for logins from native clients.
 - `005_ratings_timestamps.sql` records when each rating was made and last changed.
+- `008_updates.sql` adds update snapshots and references to live files for the web review queue.
