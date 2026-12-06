@@ -186,6 +186,12 @@ tr.newsRow {
     text-decoration: none;
 }
 
+/* An action line straight in the view, outside .contentItem (the item page's "Submit an update"):
+   inset like the alert above it. */
+.view > .actions {
+    margin: 10px 5px;
+}
+
 /* ---- Submission and admin pages ---- */
 
 table.details {
