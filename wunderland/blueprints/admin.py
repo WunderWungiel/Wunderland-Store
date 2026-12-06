@@ -129,8 +129,10 @@ def render_review(submission, errors=None, status=200):
         naming=naming_values(submission),
         names=uploads.names(submission) if not update else {},
         final_paths=uploads.final_paths(submission) if not update else [],
-        changes=uploads.update_changes(submission, content, plan) if update and submission['status'] != 'approved' else [],
-        problems=uploads.approval_problems(submission, item=content, plan=plan) if submission['status'] == 'pending' else {},
+        changes=(uploads.update_changes(submission, content, plan)
+                 if update and submission['status'] != 'approved' else []),
+        problems=(uploads.approval_problems(submission, item=content, plan=plan)
+                  if submission['status'] == 'pending' else {}),
         update_revision=uploads.update_revision(submission, content, plan) if plan else None,
         review_warnings=warnings,
         content=content,
@@ -210,6 +212,7 @@ def naming(submission_id):
         return refused
     update = submission['base'] is not None
     if update and not submission['files']['addon']:
+        flash("This update has no extra file to name.", "danger")
         return back(submission_id, 'naming')
     fields = ('addon_file_name',) if update else uploads.NAMING_FIELDS
     values, errors = uploads.clean_names(request.form, fields)

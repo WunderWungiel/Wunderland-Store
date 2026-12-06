@@ -76,7 +76,8 @@ def render_form(submission=None, errors=None, status=200, *, item=None):
         submission=submission,
         update_item=update_item,
         initial=initial,
-        update_snapshot=update_snapshot_signer().dumps([g.user['id'], item['id'], initial['base']]) if initial else None,
+        update_snapshot=(update_snapshot_signer().dumps([g.user['id'], item['id'], initial['base']])
+                         if initial else None),
         values=form_values(submission or initial),
         errors=errors or {},
         still_missing=uploads.missing(submission) if submission and submission['status'] == 'draft' else {},
@@ -247,6 +248,9 @@ def again(submission_id):
     submission = own_submission(submission_id)
     if submission['status'] != 'rejected':
         abort(404)
+    if submission['base'] is not None and not db.get_item(submission['content_id'], include_hidden=True):
+        flash("The item this update was for no longer exists, so it can't be submitted again.", "danger")
+        return redirect(url_for('.view', submission_id=submission_id))
     if submission['base'] is not None and (update_id := db.get_open_update(g.user['id'], submission['content_id'])):
         return redirect(url_for('.edit', submission_id=update_id))
     if open_submission_limit_reached():

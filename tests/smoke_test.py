@@ -598,13 +598,24 @@ def _run_update_approval_checks(run, ids, admin, client, staging, content):
     run.verify('an update can switch from a latest release URL back to a main file', lambda: (
         live()['latest_url'] is None and read(file('files', live()['file'])) == b'back to a file'))
 
-    orphan = propose(version='3.0')
+    orphan = propose(version='3.0', remove_addon='1')
+    run.check(admin, 'POST', f'/admin/submissions/{orphan}/naming', 302, location='#naming',
+              data={'csrf_token': csrf_token(admin), 'addon_file_name': 'Unused.zip'})
+    run.check(admin, 'GET', f'/admin/submissions/{orphan}', 200, contains='This update has no extra file to name')
+    run.verify('an update without an extra file keeps no extra file name', lambda: (
+        db.get_submission(orphan)['addon_file_name'] is None))
     with db.pool.connection() as connection, connection.cursor() as cursor:
         cursor.execute('DELETE FROM content WHERE id = %s', (content_id,))
     approve(orphan, 400, 'The item no longer exists')
     run.verify('a deleted target leaves a pending update with its snapshot', lambda: (
         db.get_submission(orphan)['status'] == 'pending' and db.get_submission(orphan)['content_id'] is None
         and db.get_submission(orphan)['base'] is not None))
+    run.check(admin, 'POST', f'/admin/submissions/{orphan}/reject', 302, location='/admin/submissions',
+              data={'csrf_token': csrf_token(admin), 'reason': 'The item is gone.'})
+    run.check(client, 'POST', f'/submissions/{orphan}/again', 302, location=f'/submissions/{orphan}',
+              data={'csrf_token': csrf_token(client)})
+    run.check(client, 'GET', f'/submissions/{orphan}', 200, contains='no longer exists, so it can')
+    run.verify('an update whose item was deleted is not submitted again', lambda: latest_submission_id() == orphan)
 
 
 def _run_submission_checks(run, ids, staging, content):

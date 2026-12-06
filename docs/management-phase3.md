@@ -98,7 +98,8 @@ Migration scripts and schema are in `db/migrations/008_updates.sql` and `db/sche
   can reorder after approval on the edit page.
 - No **Publish now** box on the update form: an admin fixes an item directly on the phase 2 edit page.
 - Withdraw, the draft rules, "Submit again" after a rejection (keeps the same `base`), `flask clean` and the submitter
-  pages work as for new submissions. Lists label updates "Update to <title>".
+  pages work as for new submissions. Lists label updates "Update to <title>". "Submit again" is refused once the
+  item no longer exists, since such an update could never be approved.
 
 ### 3.3 Review
 

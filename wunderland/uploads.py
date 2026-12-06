@@ -895,7 +895,6 @@ def update_file_plan(submission, item, cursor=None):
     content_id = item['id']
     plan = {}
     for kind in ('file', 'addon', 'icon'):
-        column = ITEM_FILE_COLUMNS[kind]
         old = editing.current_name(kind, item)
         row = files[kind] if kind != 'icon' or has_icon(submission) else None
         directory = SLOT_DIRECTORIES[kind]
@@ -1329,7 +1328,8 @@ def apply_update(submission_id, admin_id, *, reviewed_revision=None):
             if problems:
                 raise PublishError("The update can't be approved yet.", problems)
             if reviewed_revision is not None and reviewed_revision != update_revision(submission, item, plan):
-                raise PublishError("This update or the item changed after you opened the review. Check it and try again.")
+                raise PublishError("This update or the item changed after you opened the review. "
+                                   "Check it and try again.")
 
             changes = update_changes(submission, item, plan)
             metadata = {change['key']: [change['old'], change['new']] for change in changes
