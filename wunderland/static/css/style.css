@@ -1,14 +1,6 @@
-#loginForm label,
-#registerForm label {
-    display: inline;
-}
+/* Our additions to global-min.css, the original Ovi Store stylesheet, which stays untouched. */
 
-.required,
-.tip {
-    display: none;
-    color: red;
-    font-weight: bold;
-}
+/* ---- Overrides of global-min ---- */
 
 #searchLink,
 #searchLink span,
@@ -16,17 +8,7 @@
     color: #fff;
 }
 
-.smallButton a {
-    font-size: 10px;
-}
-
-.share a,
-.share a:visited,
-.share a:active,
-.share a:hover {
-    color: #333;
-    text-decoration: none;
-}
+/* ---- Alerts and messages ---- */
 
 .alert {
     margin: 10px 5px;
@@ -44,9 +26,23 @@
     color: green;
 }
 
-.contentInfo .meta {
-    width: 280px;
+.alert-warning,
+.missing,
+.reviewerNote {
+    color: #b36b00;
 }
+
+/* A message right above a login or account form: the alert's margin is gap enough. */
+.alert + #views .authForm {
+    padding-top: 0;
+}
+
+.missing,
+.reviewerNote {
+    margin: 8px 0;
+}
+
+/* ---- Buttons and links ---- */
 
 a.linkButton,
 a.linkButton:visited,
@@ -60,21 +56,29 @@ a.linkButton:hover {
     text-decoration: none;
 }
 
-/* A message right above a login or account form: the alert's margin is gap enough. */
-.alert + #views .authForm {
-    padding-top: 0;
+/* ---- Forms ---- */
+
+#loginForm label,
+#registerForm label {
+    display: inline;
 }
 
-.alert-warning {
-    color: #b36b00;
-}
-
-/* Submission and admin pages */
-.fieldError {
+/* Error text */
+.required,
+.tip,
+.fieldError,
+.taken {
     color: red;
     font-weight: bold;
 }
 
+/* The account forms' marks, shown by checkForm() in script.js on an error */
+.required,
+.tip {
+    display: none;
+}
+
+/* The required-field asterisk of the submission and admin forms */
 .mark {
     color: red;
 }
@@ -101,63 +105,11 @@ a.linkButton:hover {
     margin-top: 12px;
 }
 
-.missing,
-.reviewerNote {
-    margin: 8px 0;
-    color: #b36b00;
-}
-
-table.details {
-    margin: 6px 0;
-    border-collapse: collapse;
-}
-
-table.details th,
-table.details td {
-    padding: 2px 6px 2px 0;
-    text-align: left;
-    vertical-align: top;
-}
-
-/* global-min.css strips list markers; bring them back for lists of text */
-.noaOviTermsOfService ul,
-.missing ul,
-ul.history {
-    list-style: disc;
-}
-
-.noaOviTermsOfService ol {
-    list-style: decimal;
-}
-
-.noaOviTermsOfService ul,
-.noaOviTermsOfService ol {
-    margin: 0 0 10px;
-    padding-left: 20px;
-}
-
-.missing ul {
-    margin: 4px 0;
-    padding-left: 20px;
-}
-
-ul.history {
-    margin: 4px 0;
-    padding-left: 16px;
-}
-
-ul.history li {
-    margin-bottom: 4px;
-}
-
 form.inline {
     display: inline;
 }
 
-.taken {
-    color: red;
-    font-weight: bold;
-}
+/* ---- Lists ---- */
 
 /* Heading above a submission list: no gap before the first row */
 .contentItem.listHeader {
@@ -183,4 +135,68 @@ form.inline {
 /* Themes show no icon; keep their rows as tall as the rest */
 .homeList td.thumbnail {
     height: 46px;
+}
+
+/* ---- Item page ---- */
+
+.contentInfo .meta {
+    width: 280px;
+}
+
+.share a,
+.share a:visited,
+.share a:active,
+.share a:hover {
+    color: #333;
+    text-decoration: none;
+}
+
+/* ---- Submission and admin pages ---- */
+
+table.details {
+    margin: 6px 0;
+    border-collapse: collapse;
+}
+
+table.details th,
+table.details td {
+    padding: 2px 6px 2px 0;
+    text-align: left;
+    vertical-align: top;
+}
+
+/* global-min.css strips list markers; bring them back for lists of text (here and on the legal pages) */
+.missing ul,
+ul.history {
+    list-style: disc;
+}
+
+.missing ul {
+    margin: 4px 0;
+    padding-left: 20px;
+}
+
+ul.history {
+    margin: 4px 0;
+    padding-left: 16px;
+}
+
+ul.history li {
+    margin-bottom: 4px;
+}
+
+/* ---- Legal pages ---- */
+
+.noaOviTermsOfService ul {
+    list-style: disc;
+}
+
+.noaOviTermsOfService ol {
+    list-style: decimal;
+}
+
+.noaOviTermsOfService ul,
+.noaOviTermsOfService ol {
+    margin: 0 0 10px;
+    padding-left: 20px;
 }
