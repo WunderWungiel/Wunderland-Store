@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}{{ 'Edit: ' ~ post['title'] if post else 'Write a post' }} • News • Admin • Wunderland Store{% endblock %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>{% endmacro %}
+{% macro error(field) %}{% if errors.get(field) %}<span class="fieldError">{{ errors[field] }}</span><br/>{% endif %}{% endmacro %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem">
+                        <h1>{{ 'Edit: ' ~ post['title'] if post else 'Write a post' }}</h1>
+                        {% if post %}
+                        <table class="details">
+                            <tr><th>Post</th><td>#{{ post['id'] }} ·
+                                {% if file_missing %}<span class="taken">file missing</span>: news/{{ post['file'] }} isn't on disk, so the post isn't on the site. Saving writes it again.
+                                {% else %}<a href="{{ url_for('store.news', news_id=post['id']) }}">on the site</a> · news/{{ post['file'] }}{% endif %}</td></tr>
+                            <tr><th>Date</th><td>{{ post['created_at'].strftime('%Y-%m-%d %H:%M') }}{% if post['updated_at'] != post['created_at'] %} (edited {{ post['updated_at'].strftime('%Y-%m-%d %H:%M') }}){% endif %}</td></tr>
+                        </table>
+                        {% endif %}
+
+                        {{ error('stale') }}
+                        {% if current %}
+                        <h3>The post as it is now</h3>
+                        <div class="viewWrapper">
+                            <div class="noaOviTermsOfService">
+                                <h2>{{ current['title'] }}</h2>
+                                {{ current['html']|safe }}
+                            </div>
+                        </div>
+                        {% endif %}
+
+                        {% if preview is not none %}
+                        <h3 id="preview">Preview</h3>
+                        <p class="hint">Not saved yet.</p>
+                        <div class="viewWrapper">
+                            <div class="noaOviTermsOfService">
+                                <h2>{{ values['title'] }}</h2>
+                                {{ preview|safe }}
+                            </div>
+                        </div>
+                        {% endif %}
+
+                        <form action="{{ url_for('admin.news_edit', news_id=post['id']) if post else url_for('admin.news_new') }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                {% if post %}<input type="hidden" name="updated_at" value="{{ updated_at }}"/>{% endif %}
+                                <label for="title">Title:</label>
+                                {{ error('title') }}
+                                <input type="text" id="title" name="title" value="{{ values['title'] }}" maxlength="{{ title_max }}" size="50"/>
+                                <label for="text">Text:</label>
+                                {{ error('text') }}
+                                <textarea id="text" name="text" rows="20" cols="70">
+{{ values['text'] }}</textarea>
+                                <span class="hint">Markdown; HTML works too. Link images by their URL.</span><br/>
+                                {# Preview comes first, so Enter in the title field previews rather than saves. #}
+                                <input type="submit" class="Btn" name="action" value="Preview"/>
+                                <input type="submit" class="Btn" name="action" value="Save"/>
+                            </fieldset>
+                        </form>
+
+                        {% if post %}
+                        <h3 id="delete">Delete</h3>
+                        <form action="{{ url_for('admin.news_delete', news_id=post['id']) }}" method="post" class="Form submitForm">
+                            <fieldset>
+                                {{ csrf() }}
+                                {{ error('confirm') }}
+                                <label class="forCheckbox"><input type="checkbox" name="confirm" value="1"/> Delete this post</label>
+                                <input type="submit" class="Btn" value="Delete"/>
+                                <span class="hint">It's gone from the site, the feed and the apps. There's no undo.</span>
+                            </fieldset>
+                        </form>
+
+                        {% include "admin/_history.html" %}
+                        {% endif %}
+                    </div>
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.news_list') }}">News</a> |
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

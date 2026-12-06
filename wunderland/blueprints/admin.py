@@ -1,10 +1,10 @@
-"""The admin area: review submissions, fix them, approve or reject them; edit published content."""
+"""The admin area: review submissions, fix them, approve or reject them; edit published content and news."""
 import os
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 from psycopg.errors import UniqueViolation
 
-from .. import db, editing, helpers, notify, uploads
+from .. import db, editing, helpers, news, notify, uploads
 from ..access import admin_required
 from ..config import ALLOWED_FILE_EXTENSIONS, setting
 from .submit import flash_messages, platform_names
@@ -54,6 +54,7 @@ ACTION_LABELS = {
     'repoint': "File name changed", 'remove': "File removed", 'screenshots': "Screenshots changed",
     'takedown': "Taken down", 'restore': "Restored after a takedown",
     'update': "Update applied",
+    'news_create': "Written", 'news_edit': "Edited", 'news_delete': "Deleted",
 }
 
 
@@ -93,6 +94,10 @@ def describe_changes(action, changes):
             for entry in value:
                 label = uploads.FILE_LABELS[entry['slot']]
                 lines.append(f"{label}: {_change_value(entry['old_name'])} → {_change_value(entry['new_name'])}")
+        elif key == 'text' and value is True:
+            lines.append("Text changed")
+        elif key == 'id':
+            lines.append(f"ID: {value}")
         elif isinstance(value, list) and len(value) == 2:
             lines.append(f"{change_label(key)}: {_change_value(value[0])} → {_change_value(value[1])}")
         else:
@@ -100,11 +105,11 @@ def describe_changes(action, changes):
     return lines
 
 
-def history(content_id=None, submission_id=None):
+def history(content_id=None, submission_id=None, news_id=None):
     """The newest admin log rows for the History section, with a label and change lines each."""
     return [dict(row, label=ACTION_LABELS.get(row['action'], row['action']),
                  lines=describe_changes(row['action'], row['changes']))
-            for row in db.get_log(content_id=content_id, submission_id=submission_id)]
+            for row in db.get_log(content_id=content_id, submission_id=submission_id, news_id=news_id)]
 
 
 def render_review(submission, errors=None, status=200):
@@ -164,7 +169,7 @@ def back(submission_id, anchor=None):
 def dashboard():
     counts = {status: db.count_submissions([status]) for status in ('pending', 'draft')}
     pending, _ = db.get_submissions(statuses=('pending',), limit=5, oldest_first=True)
-    return render_template("admin/dashboard.html", counts=counts, pending=pending)
+    return render_template("admin/dashboard.html", counts=counts, pending=pending, news_count=db.count_news())
 
 
 @admin.route("/submissions")
@@ -684,3 +689,99 @@ def takedown(content_id):
     flash_messages([], warnings)
     flash(message, "success")
     return back_to_content(content_id, 'takedown')
+
+
+# News (docs/management-phase4.md)
+
+@admin.route("/news")
+@admin_required
+def news_list():
+    posts, pages, out_of_range = helpers.paginate(
+        lambda offset, limit: db.get_news_admin(limit=limit, offset=offset))
+    if out_of_range:
+        return out_of_range
+    return render_template("admin/news_list.html", posts=posts, pages=pages)
+
+
+def get_news_or_404(news_id):
+    row = db.get_news_row(news_id)
+    if not row:
+        abort(404)
+    return row
+
+
+def render_news(post, values, updated_at=None, errors=None, status=200, preview=None, current=None):
+    """The write or edit page. post is the news row (None for a new post); values the title and text in the
+    form; updated_at the version the form was filled from; current the post as saved, after a refused save."""
+    return render_template(
+        "admin/news_edit.html",
+        post=post,
+        values=values,
+        updated_at=updated_at,
+        errors=errors or {},
+        preview=preview,
+        current=current,
+        file_missing=bool(post) and not os.path.isfile(db.news_path(post['file'])),
+        history=history(news_id=post['id']) if post else [],
+        title_max=news.TITLE_MAX,
+    ), status
+
+
+def save_news(post):
+    """A POST of the write or edit form: Preview renders the text, Save saves it."""
+    values, errors = news.clean(request.form)
+    updated_at = request.form.get('updated_at', '') if post else None
+    if (request.form.get('action') or '').lower() != 'save':
+        # Anything but Save previews, so Enter in the title field never publishes.
+        preview = db.render_markdown(values['text']) if 'text' not in errors else None
+        return render_news(post, values, updated_at, errors, preview=preview)
+    if errors:
+        flash("Nothing was saved; see below.", "danger")
+        return render_news(post, values, updated_at, errors, 400)
+    if post is None:
+        news_id = news.create(values['title'], values['text'], g.user['id'])
+        flash("Saved: it's on the news page now.", "success")
+        return redirect(url_for('.news_edit', news_id=news_id))
+    unchanged = values['title'] == post['title'] and values['text'] == news.source(post)
+    try:
+        if not news.edit(post['id'], values['title'], values['text'], updated_at, g.user['id']):
+            abort(404)
+    except news.NewsError as error:
+        current = get_news_or_404(post['id'])
+        flash("Nothing was saved; see below.", "danger")
+        # The form now carries the current version, so saving again replaces it on purpose.
+        return render_news(current, values, news.stamp(current), error.fields, 409, current={
+            'title': current['title'], 'html': db.render_markdown(news.source(current))})
+    flash("Nothing changed." if unchanged else "Saved.", "info" if unchanged else "success")
+    return redirect(url_for('.news_edit', news_id=post['id']))
+
+
+@admin.route("/news/new", methods=['GET', 'POST'])
+@admin_required
+def news_new():
+    if request.method == 'POST':
+        return save_news(None)
+    return render_news(None, {'title': '', 'text': ''})
+
+
+@admin.route("/news/<int:news_id>", methods=['GET', 'POST'])
+@admin_required
+def news_edit(news_id):
+    post = get_news_or_404(news_id)
+    if request.method == 'POST':
+        return save_news(post)
+    return render_news(post, {'title': post['title'], 'text': news.source(post)}, news.stamp(post))
+
+
+@admin.route("/news/<int:news_id>/delete", methods=['POST'])
+@admin_required
+def news_delete(news_id):
+    post = get_news_or_404(news_id)
+    if request.form.get('confirm') != '1':
+        flash("Nothing was deleted; see below.", "danger")
+        return render_news(post, {'title': post['title'], 'text': news.source(post)}, news.stamp(post),
+                           {'confirm': "Tick the box to delete this post."}, 400)
+    if not news.delete(news_id, g.user['id']):
+        abort(404)
+    flash(f"Deleted “{post['title']}”.", "success")
+    return redirect(url_for('.news_list'))

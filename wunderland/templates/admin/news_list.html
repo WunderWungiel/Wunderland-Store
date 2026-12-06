@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}News • Admin • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem listHeader">
+                        <h1>News</h1>
+                        <p><a href="{{ url_for('admin.news_new') }}" class="linkButton">Write a post</a></p>
+                    </div>
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for post in posts %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('admin.news_edit', news_id=post['id']) }}">{{ post['title'] }}</a>
+                                </h2>
+                                #{{ post['id'] }} · {{ post['created_at'].strftime('%Y-%m-%d') }}{% if post['updated_at'] != post['created_at'] %} · edited {{ post['updated_at'].strftime('%Y-%m-%d') }}{% endif %}
+                                · {% if post['file_missing'] %}<span class="taken">file missing: news/{{ post['file'] }}</span>{% else %}<a href="{{ url_for('store.news', news_id=post['id']) }}">on the site</a>{% endif %}
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title" style="margin: 5px;">No news yet</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('admin.news_list', page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('admin.news_list', page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

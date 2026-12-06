@@ -2174,7 +2174,8 @@ def run_news_checks(run, ids):
     with tempfile.TemporaryDirectory() as content, \
             mock.patch.object(editing, 'CONTENT_DIR', content), mock.patch.object(db, 'CONTENT_DIR', content):
         os.mkdir(os.path.join(content, 'news'))
-        _run_news_module_checks(run, ids, news, content)
+        news_id = _run_news_module_checks(run, ids, news, content)
+        _run_news_admin_checks(run, ids, news, content, news_id)
 
 
 def _run_news_module_checks(run, ids, news, content):
@@ -2332,6 +2333,160 @@ def _run_news_module_checks(run, ids, news, content):
             cli.sweep_content_temp_files() == 1 and not os.path.exists(temp)))
     os.remove(path(f'{hand_id}.md'))
     return news_id
+
+
+def _run_news_admin_checks(run, ids, news, content, existing_id):
+    def path(name):
+        return os.path.join(content, 'news', name)
+
+    def read_bytes(name):
+        with open(path(name), 'rb') as file:
+            return file.read()
+
+    def news_files():
+        return sorted(os.listdir(path('')))
+
+    def form(client, **fields):
+        return {'csrf_token': csrf_token(client), **fields}
+
+    routes = [('GET', '/admin/news'), ('GET', '/admin/news/new'), ('POST', '/admin/news/new'),
+              ('GET', f'/admin/news/{existing_id}'), ('POST', f'/admin/news/{existing_id}'),
+              ('POST', f'/admin/news/{existing_id}/delete')]
+    with app.test_client() as anonymous:
+        for method, route in routes:
+            if method == 'GET':
+                run.check(anonymous, method, route, 302, location=f'/login?next={route}')
+    with app.test_client() as user:
+        login(run, user, USER_EMAIL, USER_PASSWORD)
+        for method, route in routes:
+            run.check(user, method, route, 404, data=form(user, title='Hijack', text='Hijack', action='Save',
+                                                          confirm='1', updated_at='x') if method == 'POST' else None)
+    run.verify('a plain user changes no news', lambda: news_row(existing_id) is not None and not any(
+        name.startswith('Hijack') for name in news_files()))
+
+    with app.test_client() as admin:
+        login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+        posts = db.count_news()
+        run.check(admin, 'GET', '/admin/', 200, contains=['/admin/news"', f'{posts} posts'])
+        run.check(admin, 'GET', '/admin/news', 200, contains=['Write a post', 'Zażółć 2', 'on the site'])
+        run.check(admin, 'GET', '/admin/news?page=9', 302)
+        run.check(admin, 'GET', '/admin/news/new', 200, contains=['name="title"', 'value="Preview"', 'value="Save"'],
+                  lacks='name="updated_at"')
+        run.check(admin, 'GET', '/admin/news/999999', 404)
+        run.check(admin, 'POST', '/admin/news/999999/delete', 404, data=form(admin, confirm='1'))
+
+        # Refused: nothing is written, and the admin's text stays in the form.
+        before = news_files()
+        for fields, message in (({'title': ' ', 'text': 'Kept text'}, 'Give the post a title.'),
+                                ({'title': 'Kept title', 'text': ' \r\n'}, 'Write the post.'),
+                                ({'title': 'x' * 201, 'text': 'Kept text'}, 'at most 200 fit')):
+            run.check(admin, 'POST', '/admin/news/new', 400, data=form(admin, action='Save', **fields),
+                      contains=[message, escape(fields['text'].strip() or fields['title'])])
+        run.verify('a refused post writes nothing', lambda: news_files() == before and db.count_news() == posts)
+
+        # Preview: rendered with the public page's Markdown, nothing saved.
+        run.check(admin, 'POST', '/admin/news/new', 200, data=form(
+            admin, action='Preview', title='Preview me', text='Some **bold** text'),
+                  contains=['<strong>bold</strong>', 'Preview me', 'Not saved yet', 'Some **bold** text'])
+        run.verify('a preview saves nothing', lambda: news_files() == before and db.count_news() == posts)
+        # Enter in the title field sends no button: that previews too.
+        run.check(admin, 'POST', '/admin/news/new', 200, data=form(admin, title='Preview me', text='x'),
+                  contains='Not saved yet')
+        run.verify('a post without a button saves nothing', lambda: db.count_news() == posts)
+
+        # Save: the exact UTF-8 bytes with LF line endings, on every public page.
+        new_id = next_news_id()
+        text = 'Zażółć gęślą jaźń 🎉\r\n\r\nSecond *line*\r\n'
+        run.check(admin, 'POST', '/admin/news/new', 302, location=f'/admin/news/{new_id}',
+                  data=form(admin, action='Save', title=' Admin post 🎉 ', text=text))
+        run.verify('saving writes <id>.md with UTF-8 and LF', lambda: (
+            news_row(new_id)['title'] == 'Admin post 🎉' and news_row(new_id)['file'] == f'{new_id}.md'
+            and read_bytes(f'{new_id}.md') == 'Zażółć gęślą jaźń 🎉\n\nSecond *line*\n'.encode()) or (
+            news_row(new_id), news_files()))
+        run.verify('saving logs news_create once', lambda: [row[0] for row in news_log_rows(new_id)] == [
+            'news_create'] or news_log_rows(new_id))
+        page = run.check(admin, 'GET', f'/admin/news/{new_id}', 200, contains=[
+            'Saved', 'Admin post 🎉', '\nZażółć gęślą jaźń 🎉\n\nSecond *line*\n</textarea>', 'name="updated_at"',
+            'History', 'Written', f'File: {new_id}.md'])
+        with app.test_client() as anonymous:
+            run.check(anonymous, 'GET', f'/news/{new_id}', 200, contains=['Admin post 🎉', '<em>line</em>'])
+            run.check(anonymous, 'GET', '/news', 200, contains='Admin post 🎉')
+            run.check(anonymous, 'GET', '/feed.xml', 200, xml=True, contains='Admin post 🎉')
+            run.check(anonymous, 'GET', '/sitemap.xml', 200, xml=True, contains=f'/news/{new_id}</loc>')
+            run.check(anonymous, 'GET', f'/api/v1/news/{new_id}', 200, api=True, contains=json.dumps('Admin post 🎉'))
+
+        # Edit: title and text.
+        stamp = news.stamp(news_row(new_id))
+        page_stamp = re.search(rb'name="updated_at" value="([^"]+)"', page.get_data()) if page else None
+        run.verify('the edit form carries updated_at', lambda: (
+            page_stamp is not None and page_stamp.group(1).decode() == stamp) or page_stamp)
+        old_row = news_row(new_id)
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 302, location=f'/admin/news/{new_id}', data=form(
+            admin, action='Save', title='Admin post edited', text='Edited text\r\n', updated_at=stamp))
+        edited = news_row(new_id)
+        run.verify('an edit rewrites the file and keeps the date', lambda: (
+            read_bytes(f'{new_id}.md') == b'Edited text\n' and edited['title'] == 'Admin post edited'
+            and edited['created_at'] == old_row['created_at'] and edited['updated_at'] > old_row['updated_at']) or (
+            edited))
+        run.check(admin, 'GET', f'/admin/news/{new_id}', 200, contains=[
+            'Saved.', 'Edited', 'Title: Admin post 🎉 → Admin post edited', 'Text changed'])
+        with app.test_client() as anonymous:
+            run.check(anonymous, 'GET', f'/news/{new_id}', 200, contains='Edited text', lacks='Second')
+        # A preview of an edit keeps the version the form was filled from.
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 200, contains=['Not saved yet', 'value="old-version"'],
+                  data=form(admin, action='Preview', title='t', text='t', updated_at='old-version'))
+        count = len(news_log_rows(new_id))
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 302, data=form(
+            admin, action='Save', title='Admin post edited', text='Edited text\r\n',
+            updated_at=news.stamp(edited)))
+        run.check(admin, 'GET', f'/admin/news/{new_id}', 200, contains='Nothing changed.')
+        run.verify('saving an unchanged post logs nothing', lambda: (
+            len(news_log_rows(new_id)) == count and news_row(new_id) == edited) or news_log_rows(new_id))
+
+        # Stale: saved by someone else since the form was filled.
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 409, data=form(
+            admin, action='Save', title='Lost title', text='My lost text', updated_at=stamp),
+                  contains=['Someone changed this post', 'My lost text', 'The post as it is now', 'Edited text',
+                            f'value="{news.stamp(edited)}"'])
+        run.verify('a stale save changes nothing', lambda: (
+            news_row(new_id) == edited and read_bytes(f'{new_id}.md') == b'Edited text\n') or news_row(new_id))
+
+        # A failed commit: the old file is back, nothing left over.
+        with mock.patch.object(db, 'log', side_effect=RuntimeError('smoke news form rollback')), \
+                mock.patch.dict(app.config, {'PROPAGATE_EXCEPTIONS': False}), mock.patch.object(app.logger, 'error'):
+            run.check(admin, 'POST', f'/admin/news/{new_id}', 500, data=form(
+                admin, action='Save', title='Rolled back', text='Rolled back', updated_at=news.stamp(edited)))
+        run.verify('a failed save from the form puts the old file back', lambda: (
+            news_row(new_id) == edited and read_bytes(f'{new_id}.md') == b'Edited text\n'
+            and not [name for name in news_files() if name.endswith('.tmp')]) or news_files())
+
+        # A missing file: listed, off the site, and saving writes it again.
+        os.remove(path(f'{new_id}.md'))
+        run.check(admin, 'GET', '/admin/news', 200, contains=f'file missing: news/{new_id}.md')
+        run.check(admin, 'GET', f'/admin/news/{new_id}', 200, contains=['file missing', '</textarea>'],
+                  lacks='Edited text')
+        with app.test_client() as anonymous:
+            run.check(anonymous, 'GET', '/news', 200, lacks='Admin post edited')
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 302, data=form(
+            admin, action='Save', title='Admin post edited', text='Written again', updated_at=news.stamp(edited)))
+        with app.test_client() as anonymous:
+            run.check(anonymous, 'GET', f'/news/{new_id}', 200, contains='Written again')
+
+        # Delete: only with the box ticked.
+        run.check(admin, 'POST', f'/admin/news/{new_id}/delete', 400, data=form(admin),
+                  contains=['Tick the box to delete this post.', 'Written again'])
+        run.verify('a delete without the box removes nothing', lambda: (
+            news_row(new_id) is not None and os.path.exists(path(f'{new_id}.md'))))
+        run.check(admin, 'POST', f'/admin/news/{new_id}/delete', 302, location='/admin/news',
+                  data=form(admin, confirm='1'))
+        run.check(admin, 'GET', '/admin/news', 200, contains='Deleted “Admin post edited”', lacks=f'#{new_id} ')
+        run.verify('a delete removes the row and the file, and logs the ID', lambda: (
+            news_row(new_id) is None and not os.path.exists(path(f'{new_id}.md'))
+            and [row[1]['id'] for row in news_log_rows(deleted_id=new_id)] == [new_id]) or news_files())
+        with app.test_client() as anonymous:
+            run.check(anonymous, 'GET', f'/news/{new_id}', 404)
+        run.check(admin, 'POST', f'/admin/news/{new_id}', 404, data=form(
+            admin, action='Save', title='Gone', text='Gone', updated_at='x'))
 
 
 def csrf_token(client):
