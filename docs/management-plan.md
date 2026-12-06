@@ -1,7 +1,8 @@
 # Web management plan
 
-Status: phases 1 and 2 done (see [management-handoff.md](management-handoff.md) and
-[management-phase2.md](management-phase2.md)).
+Status: phases 1 to 4 done (see [management-handoff.md](management-handoff.md),
+[management-phase2.md](management-phase2.md), [management-phase3.md](management-phase3.md) and
+[management-phase4.md](management-phase4.md)).
 
 Goal: let admins run the store from the web UI instead of editing rows in pgAdmin and copying files into
 `content/` by hand. Phase 1 replaces the admin-only upload form with a submission flow: any logged-in user submits
@@ -23,7 +24,7 @@ JavaScript, like the rest of the site.
 | Replace a file, add screenshots, change the icon | Copy files into `content/` by hand, then fix `screenshot_count` / `file` in pgAdmin |
 | Hide content | `UPDATE content SET visible = false` in pgAdmin |
 | Set a UID | pgAdmin (the form reads `uid` but the template has no field for it) |
-| News | Write a Markdown file into `content/news/`, insert a `news` row in pgAdmin |
+| News | Write a Markdown file into `content/news/`, insert a `news` row in pgAdmin (since phase 4: `/admin/news`) |
 | Categories, platforms, legacy ID mappings, users' roles | pgAdmin |
 
 Problems with the current upload view (`wunderland/blueprints/store.py`, `upload()`):
@@ -428,6 +429,9 @@ current item, and approval applies them to that item. See [the Phase 3 design](m
 `db/migrations/008_updates.sql` for existing databases.
 
 ### Phase 4: news
+
+Implemented: `/admin/news` writes, previews, edits and deletes posts. See [the Phase 4 design](management-phase4.md),
+which supersedes this sketch where they differ, and `db/migrations/009_news.sql` for existing databases.
 
 `/admin/news`: write a news item in a textarea (Markdown, rendered with the same `markdown` call as
 `db._render_news`), with a preview; saves the `content/news/<file>` and the `news` row together. Edit and delete.

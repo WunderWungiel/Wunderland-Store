@@ -74,6 +74,14 @@ Admins find every item, hidden ones too, under **Published content** in `/admin/
 
 Every change, and every review decision, is logged in the `admin_log` table and shown as History on the item and the submission. A database created before this needs `db/migrations/002_admin_log.sql` (the command is in its header). Edits move the item up the store's "newest" list and count as an update for phones.
 
+## News
+
+Admins write news under **News** in `/admin/` (`/admin/news`): a title and a Markdown text (HTML works too; link images by their URL). **Preview** shows the post as the news page will, without saving it; **Save** publishes it at once on the site, the RSS feed and the API. A post is a row in the `news` table and its file in `content/news/`, named `<id>.md`; posts written by hand before keep their file names.
+
+Editing a post keeps its date; the sitemap gives the date of the last edit. If someone else saved the post since you opened it, your save is refused and the page shows both versions, so nothing is lost. Deleting needs **Delete this post** ticked, and removes the file too unless another post names it. A post whose file is missing is marked in the list and is off the site; saving its edit page writes the file again. Every action is logged and shown as History on the edit page.
+
+A database created before this needs `db/migrations/009_news.sql` (the command is in its header).
+
 ## Legal pages
 
 Every footer links to `/terms`, `/privacy` and `/copyright` (`wunderland/templates/legal/`), and every item page has a **Report this item** link that starts an e-mail. They print the `legal` section of `config.yaml`: `operator` (who runs the store), `email` (where notices and requests go), `country` (whose law governs the terms) and, optionally, `address`. The section is required; a `config.yaml` from before it was added needs it filled in before the next start.
@@ -143,3 +151,4 @@ Later migrations in `db/migrations/` are applied the same way, in order, to a da
 - `004_api_tokens.sql` adds the `api_tokens` table for logins from native clients.
 - `005_ratings_timestamps.sql` records when each rating was made and last changed.
 - `008_updates.sql` adds update snapshots and references to live files for the web review queue.
+- `009_news.sql` records when a news post was last edited and logs admin actions on news.
