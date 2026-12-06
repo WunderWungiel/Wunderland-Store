@@ -206,6 +206,12 @@ table.details td {
     vertical-align: top;
 }
 
+/* The admin dashboard's pending submissions, between the table and the "Upload content" button: spaced like
+   the table, so the button's border clears the last line. */
+ul.pendingList {
+    margin: 6px 0;
+}
+
 /* global-min.css strips list markers; bring them back for lists of text (here and on the legal pages) */
 .missing ul,
 ul.history {

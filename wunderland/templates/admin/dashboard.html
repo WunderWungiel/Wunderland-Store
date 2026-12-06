@@ -16,7 +16,7 @@
                             <tr><th><a href="{{ url_for('admin.news_list') }}">News</a></th><td>{{ news_count }} post{{ '' if news_count == 1 else 's' }} · <a href="{{ url_for('admin.news_new') }}">Write a post</a></td></tr>
                         </table>
                         {% if pending %}
-                        <ul>
+                        <ul class="pendingList">
                             {% for submission in pending %}
                             <li><a href="{{ url_for('admin.review', submission_id=submission['id']) }}">{{ submission['title'] }}</a>
                                 {% if submission['base'] %} · {{ 'Update to #' ~ submission['content_id'] if submission['content_id'] else 'Update to a deleted item' }}{% endif %}</li>
