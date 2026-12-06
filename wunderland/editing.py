@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import shutil
+from contextlib import contextmanager
 
 from . import db, uploads
 from .config import CONTENT_DIR, TAKEDOWN_DIR, setting
@@ -223,6 +224,60 @@ def _link(source, destination, field):
         raise
 
 
+def link_file(source, destination, field, undo):
+    """Create a hard link and register its removal if the transaction fails."""
+    _link(source, destination, field)
+    undo.append(lambda: _remove(destination))
+
+
+def install_file(directory, name, write, field, undo, after, *, replace=False):
+    """Write a new file, optionally swapping it in place with a rollback copy of the old one."""
+    path = content_path(directory, name)
+    if not replace:
+        try:
+            result = write(path)
+        except FileExistsError:
+            raise FileError(f"{directory}/{name} was created in the meantime; try again.", field) from None
+        undo.append(lambda: _remove(path))
+        return result
+
+    temp = _temp_path(directory, name)
+    result = write(temp)
+    undo.append(lambda: _remove(temp))
+    if os.path.lexists(path):
+        backup = _temp_path(directory, name)
+        link_file(path, backup, field, undo)
+        os.replace(temp, path)
+        undo.append(lambda: os.replace(backup, path))
+        after.append(lambda: _remove(backup))
+    else:
+        link_file(temp, path, field, undo)
+        after.append(lambda: _remove(temp))
+    return result
+
+
+def remove_unused_file(directory, name, after):
+    """Schedule removal after commit if no published slot still names this file."""
+    after.append(lambda: _remove_if_unused(directory, name))
+
+
+@contextmanager
+def file_changes(content_id):
+    """Reverse file changes on failure and run cleanup after the caller commits."""
+    undo, after = [], []
+    try:
+        yield undo, after
+    except BaseException:
+        for action in reversed(undo):
+            try:
+                action()
+            except OSError:
+                logger.exception("Could not undo a file change for item %s", content_id)
+        raise
+    for action in after:
+        action()
+
+
 def _transaction(content_id, directory, names, work):
     """Run work(cursor, rows, undo, after) in a transaction that locks the item and every item using
     one of names. undo holds callables that reverse disk changes if anything fails before the commit;
@@ -237,27 +292,17 @@ def _transaction(content_id, directory, names, work):
 
 def _locked(content_id, lock, work, taken_down_ok=False):
     """_transaction with lock(cursor) choosing the rows to lock."""
-    undo, after = [], []
     try:
-        with db.pool.connection() as connection, connection.cursor() as cursor:
+        with file_changes(content_id) as (undo, after), db.pool.connection() as connection, \
+                connection.cursor() as cursor:
             rows = lock(cursor)
             if rows is None:
                 return None
             if rows[content_id]['taken_down_at'] and not taken_down_ok:
                 raise FileError("This item is taken down: restore it before changing its files.", 'takedown')
-            result = work(cursor, rows, undo, after)
-    except BaseException as error:
-        for action in reversed(undo):
-            try:
-                action()
-            except OSError:
-                logger.exception("Could not undo a file change for item %s", content_id)
-        if isinstance(error, FileError):
-            return error.fields
-        raise
-    for action in after:
-        action()
-    return result
+            return work(cursor, rows, undo, after)
+    except FileError as error:
+        return error.fields
 
 
 def _file_info(slot, old_name, new_name, size=None, sha256=None):
@@ -328,20 +373,11 @@ def save_file(content_id, slot, form, files, admin_id):
             warnings.append(f"{new} has a different extension than the uploaded {uploads.original_name(storage)}.")
         path = content_path(directory, new)
 
+        def write(destination):
+            return _write_new(destination, storage)
+
         if new == old:
-            # Same name, new bytes: write beside it, keep a link to the old bytes, swap.
-            temp = _temp_path(directory, new)
-            size, sha256 = _write_new(temp, storage)
-            undo.append(lambda: _remove(temp))
-            backup = None
-            if os.path.lexists(path):
-                backup = _temp_path(directory, new)
-                _link(path, backup, field)
-                undo.append(lambda: _remove(backup))
-            os.replace(temp, path)
-            undo.append((lambda: os.replace(backup, path)) if backup else (lambda: _remove(path)))
-            if backup:
-                after.append(lambda: _remove(backup))
+            size, sha256 = install_file(directory, new, write, field, undo, after, replace=True)
             ids = [content_id] + [user['id'] for user in users_of(rows, directory, new, content_id)]
             db.touch_content(cursor, ids)
             for target in ids:
@@ -355,11 +391,7 @@ def save_file(content_id, slot, form, files, admin_id):
                 raise FileError(f"{directory}/{new} already exists. To point this item at it, leave the upload "
                                 "empty; to upload, pick another name.", field)
             raise FileError(f"{directory}/{new} is taken by another item.", field)
-        try:
-            size, sha256 = _write_new(path, storage)
-        except FileExistsError:
-            raise FileError(f"{directory}/{new} was created in the meantime; try again.", field) from None
-        undo.append(lambda: _remove(path))
+        size, sha256 = install_file(directory, new, write, field, undo, after)
         if rename_all:
             ids = db.rename_in_rows(cursor, directory, old, new)
         else:
@@ -370,7 +402,7 @@ def save_file(content_id, slot, form, files, admin_id):
             db.log(cursor, admin_id, 'replace', content_id=target,
                    changes=_file_info(slot, logged_old, new, size, sha256))
         if old and (rename_all or not users_of(rows, directory, old, content_id)):
-            after.append(lambda: _remove_if_unused(directory, old))
+            remove_unused_file(directory, old, after)
         if old is None:
             message = f"{spec['label']} added as {directory}/{new}."
         elif rename_all:
@@ -404,12 +436,11 @@ def save_file(content_id, slot, form, files, admin_id):
         if not os.path.isfile(old_path):
             raise FileError(f"The current file, {directory}/{old}, is missing: pick a file that exists, "
                             "or upload one.", field)
-        _link(old_path, path, field)
-        undo.append(lambda: _remove(path))
+        link_file(old_path, path, field, undo)
         ids = db.rename_in_rows(cursor, directory, old, new)
         for target in ids:
             db.log(cursor, admin_id, 'rename', content_id=target, changes=_file_info(slot, old, new))
-        after.append(lambda: _remove_if_unused(directory, old))
+        remove_unused_file(directory, old, after)
         return {}, f"Renamed to {directory}/{new}" + (f" for {len(ids)} items." if len(ids) > 1 else "."), []
 
     result = _transaction(content_id, directory, [seen, typed], work)
@@ -443,7 +474,7 @@ def remove_file(content_id, slot, admin_id):
         db.log(cursor, admin_id, 'remove', content_id=content_id, changes=_file_info(slot, old, None))
         others = users_of(rows, directory, old, content_id)
         if not others:
-            after.append(lambda: _remove_if_unused(directory, old))
+            remove_unused_file(directory, old, after)
             return {}, f"{spec['label']} removed and {directory}/{old} deleted."
         return {}, f"{spec['label']} removed; {directory}/{old} stays, since other items use it."
 
@@ -488,7 +519,7 @@ def default_screenshot_prefix(row, cursor=None):
     return prefix
 
 
-def _renumber(prefix, count, mapping, undo, after):
+def renumber_screenshots(prefix, count, mapping, undo, after):
     """Put screenshot old_number at new_number for each {new_number: old_number}; old numbers left out
     are deleted after the commit. Every file whose number changes first goes to a temp name, so a crash
     leaves temp files or a gap, never two files for one number. Missing files are skipped.
@@ -614,18 +645,9 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
             return {}, f"Screenshot {count + 1} is shown now.", []
 
         if action == 'replace':
-            path = screenshot_path(prefix, number)
-            temp = _temp_path('screenshots', screenshot_name(prefix, number))
-            size, sha256 = _write_new(temp, replacement)
-            undo.append(lambda: _remove(temp))
-            backup = None
-            if os.path.lexists(path):
-                backup = _temp_path('screenshots', screenshot_name(prefix, number))
-                _link(path, backup, field)
-                undo.append(lambda: _remove(backup))
-                after.append(lambda: _remove(backup))
-            os.replace(temp, path)
-            undo.append((lambda: os.replace(backup, path)) if backup else (lambda: _remove(path)))
+            name = screenshot_name(prefix, number)
+            size, sha256 = install_file('screenshots', name, lambda path: _write_new(path, replacement),
+                                       field, undo, after, replace=True)
             db.touch_content(cursor, sharers)
             log_all(sharers, operation='replace', number=number, size=size, sha256=sha256)
             return {}, f"Screenshot {number} replaced.", []
@@ -636,14 +658,14 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
                 raise FileError("That screenshot can't move further.", field)
             mapping = {position: position for position in range(1, count + 1)}
             mapping[number], mapping[other] = other, number
-            _renumber(prefix, count, mapping, undo, after)
+            renumber_screenshots(prefix, count, mapping, undo, after)
             db.touch_content(cursor, sharers)
             log_all(sharers, operation='move', number=[number, other])
             return {}, f"Screenshot {number} moved {'up' if other < number else 'down'}.", []
 
         # remove
         mapping = {position: position if position < number else position + 1 for position in range(1, count)}
-        _renumber(prefix, count, mapping, undo, after)
+        renumber_screenshots(prefix, count, mapping, undo, after)
         ids = db.set_screenshot_count(cursor, prefix, count - 1)
         log_all(ids, operation='remove', number=number, count=[count, count - 1])
         return {}, f"Screenshot {number} removed.", []
@@ -682,8 +704,7 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
                             "or point at a prefix whose files exist.", field)
         for n in range(1, count + 1):
             destination = screenshot_path(new, n)
-            _link(screenshot_path(prefix, n), destination, field)
-            undo.append(lambda destination=destination: _remove(destination))
+            link_file(screenshot_path(prefix, n), destination, field, undo)
         if prefix:
             ids = db.rename_in_rows(cursor, 'screenshots', prefix, new)
         else:
