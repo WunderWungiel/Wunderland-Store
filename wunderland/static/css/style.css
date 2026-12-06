@@ -32,8 +32,8 @@
     color: #b36b00;
 }
 
-/* A message right above a login or account form: the alert's margin is gap enough. */
-.alert + #views .authForm {
+/* A message right above a page's first box (a form, the edit or review page): the alert's margin is gap enough. */
+.alert + #views > .view > .contentItem:first-child {
     padding-top: 0;
 }
 
