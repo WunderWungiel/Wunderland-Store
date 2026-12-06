@@ -268,7 +268,7 @@ def approve(submission_id):
     try:
         if update:
             content = uploads.apply_update(submission_id, g.user['id'],
-                                          reviewed_revision=request.form.get('reviewed_revision'))
+                                           reviewed_revision=request.form.get('reviewed_revision'))
         else:
             content = uploads.publish(submission_id, g.user['id'], visible=visible)
     except uploads.PublishError as error:

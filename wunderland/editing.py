@@ -678,7 +678,7 @@ def save_screenshots(content_id, action, form, files, admin_id, number=None):
         if action == 'replace':
             name = screenshot_name(prefix, number)
             size, sha256 = install_file('screenshots', name, lambda path: _write_new(path, replacement),
-                                       field, undo, after, replace=True)
+                                        field, undo, after, replace=True)
             db.touch_content(cursor, sharers)
             log_all(sharers, operation='replace', number=number, size=size, sha256=sha256)
             return {}, f"Screenshot {number} replaced.", []

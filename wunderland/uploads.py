@@ -367,7 +367,7 @@ def snapshot_item(item):
     snapshot['category_id'] = item['category']['id'] if 'category' in item else item['category_id']
     snapshot['platforms'] = sorted(p['id'] if isinstance(p, dict) else p for p in item['platforms'])
     snapshot.update({name: item[name] for name in (*ITEM_FILE_COLUMNS.values(), 'screenshot_prefix',
-                                                  'screenshot_count')})
+                                                   'screenshot_count')})
     snapshot['sizes'] = {kind: {} for kind in SLOT_DIRECTORIES}
     for kind, _, name in _live_slots(snapshot):
         path = live_path(kind, name)
@@ -686,7 +686,7 @@ def start_update(content_id, form, files, user_id, *, include_hidden=False, base
                                        None, user_id, cursor=cursor, live_name=name)
             submission = db.get_submission(submission_id, cursor=cursor)
             errors, notices, warnings = save_form(submission, form, files, user_id, USER_FIELDS, strict=False,
-                                                 cursor=cursor, starting_update=True)
+                                                  cursor=cursor, starting_update=True)
             problems = missing(db.get_submission(submission_id, cursor=cursor))
             if not errors and not problems:
                 db.update_submission(submission_id, status='pending', cursor=cursor)
@@ -1088,7 +1088,7 @@ def _update_name_problems(submission, item, plan, cursor):
         if error:
             problems['addon_file_name'] = error
         elif extension(requested) != extension((plan['addon']['old'] if addon['live_name'] else
-                                                 addon['original_name']) or ''):
+                                                addon['original_name']) or ''):
             problems['addon_file_name'] = "The extra file name must have the same extension as the file."
         elif requested == plan['addon']['old']:
             if addon['token'] and plan['addon']['shared']:

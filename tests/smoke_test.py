@@ -457,7 +457,7 @@ def _run_update_approval_checks(run, ids, admin, client, staging, content):
         and db.get_submission(metadata)['status'] == 'approved'
         and [(action, target, changes) for action, _, target, changes in log_rows(metadata)] == [
             ('update', content_id, {'version': ['1.0', '2.0'],
-                                   'description': ['Original description', 'Updated description']})]))
+                                    'description': ['Original description', 'Updated description']})]))
     run.check(admin, 'GET', f'/admin/submissions/{metadata}', 200, contains='Update applied')
     run.check(admin, 'GET', f'/admin/content/{content_id}', 200, contains='Update applied')
     set_visible(content_id, True)
