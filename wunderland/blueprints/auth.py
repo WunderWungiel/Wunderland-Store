@@ -170,6 +170,10 @@ def change_password():
         flash("Password must be at most 72 bytes in UTF-8.", "danger")
         return render_template("auth/profile.html")
 
+    if new_password != request.form.get('new_password_confirm'):
+        flash("Passwords don't match!", "danger")
+        return render_template("auth/profile.html")
+
     if not db.check_credentials(g.user['email'], current_password):
         flash("Wrong current password!", "danger")
         return render_template("auth/profile.html")

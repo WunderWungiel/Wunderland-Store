@@ -1499,8 +1499,15 @@ def run_api_token_db_checks(run, ids):
     this, other = app.test_client(), app.test_client()
     login(run, this, TOKEN_EMAIL, USER_PASSWORD)
     login(run, other, TOKEN_EMAIL, USER_PASSWORD)
+    run.check(this, 'GET', '/profile', 200, contains='name="new_password_confirm"')
+    run.check(this, 'POST', '/change_password', 200, contains="Passwords don&#39;t match!", data={
+        'current_password': USER_PASSWORD, 'new_password': USER_PASSWORD + '2',
+        'new_password_confirm': USER_PASSWORD + '3', 'csrf_token': csrf_token(this)})
+    run.verify("a mismatched confirmation keeps the old password", lambda: (
+        db.check_credentials(TOKEN_EMAIL, USER_PASSWORD) is not None) or "changed")
     run.check(this, 'POST', '/change_password', 200, contains='Password changed', data={
-        'current_password': USER_PASSWORD, 'new_password': USER_PASSWORD + '2', 'csrf_token': csrf_token(this)})
+        'current_password': USER_PASSWORD, 'new_password': USER_PASSWORD + '2',
+        'new_password_confirm': USER_PASSWORD + '2', 'csrf_token': csrf_token(this)})
     run.check(this, 'GET', '/profile', 200, contains='smoketoken1')
     run.check(other, 'GET', '/profile', 302, location='/login')
     run.verify("a web password change revokes every API token", lambda: (

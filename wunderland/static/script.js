@@ -2,25 +2,12 @@ function validateLoginForm() {
     var email_element = document.getElementById('email');
     var email = email_element.value; 
     var email_required = document.getElementById('email_required');
-    var email_tip = document.getElementById('email_tip');
-    var email_pattern = /^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$/;
 
     if (email == "") {
         email_required.style.display = "inline";
-        email_tip.style.display = "none";
-        return false;
-    } else {
-        email_tip.style.display = "none";
-        email_required.style.display = "none";
-    };
-
-    if (! email_pattern.test(email)) {
-        email_required.style.display = "none";
-        email_tip.style.display = "inline";
         return false;
     } else {
         email_required.style.display = "none";
-        email_tip.style.display = "none";
     };
 
     var password_element = document.getElementById('password');
@@ -62,7 +49,8 @@ function validateRegisterForm() {
     };
     
     var email_element = document.getElementById('email');
-    var email = email_element.value; 
+    // The server trims and lowercases the address before checking it.
+    var email = email_element.value.replace(/^\s+|\s+$/g, "").toLowerCase();
     var email_required = document.getElementById('email_required');
     var email_tip = document.getElementById('email_tip');
     var email_pattern = /^(?:[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*|"(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21\x23-\x5b\x5d-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])*")@(?:(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?|\[(?:(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9]))\.){3}(?:(2(5[0-5]|[0-4][0-9])|1[0-9][0-9]|[1-9]?[0-9])|[a-z0-9-]*[a-z0-9]:(?:[\x01-\x08\x0b\x0c\x0e-\x1f\x21-\x5a\x53-\x7f]|\\[\x01-\x09\x0b\x0c\x0e-\x7f])+)\])$/;
