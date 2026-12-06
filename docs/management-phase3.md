@@ -114,8 +114,11 @@ Icon          unchanged
 Screenshots   4 → 3: keeps 1, 3, 4; removes 2; adds 1 new (thumbnails)
 ```
 
-- Diff source: the submission vs the **current** live item. A field also differs between `base` and the live item →
-  "changed on the live item since submitted" (the admin decides; approval doesn't block on it).
+- Diff source: the submission vs the **current** live item, for the metadata fields the update changes (those where
+  the submission differs from `base`). The others aren't listed and approval leaves them as they are on the live
+  item, even if they changed after the update started, so an update never undoes a later edit it didn't touch. A
+  listed field that also differs between `base` and the live item → "changed on the live item since submitted" (the
+  admin decides; approval doesn't block on it).
 - Description and extra file text: a line diff (`difflib`, rendered server-side); short fields: old → new.
 - If the submission and the live item agree on a field, it isn't listed, even if `base` differs (someone already made
   that change).

@@ -951,14 +951,29 @@ def _line_changes(old, new):
     return lines
 
 
+def proposed_metadata(submission):
+    """The metadata fields (and 'platforms') an update changes: those that differ from its snapshot.
+
+    The others keep whatever the live item has at approval, even if it changed since the update started.
+    """
+    base = submission['base']
+    proposed = {name for name in db.CONTENT_EDIT_COLUMNS if (submission[name] or None) != (base[name] or None)}
+    if sorted(submission['platforms']) != base['platforms']:
+        proposed.add('platforms')
+    return proposed
+
+
 def update_changes(submission, item, plan=None):
-    """Compare the proposal to the current item, flagging differences from its snapshot."""
+    """Compare the fields the update changes to the current item, flagging differences from its snapshot."""
     if item is None:
         return []
     current = snapshot_item(item)
     base = submission['base']
+    proposed = proposed_metadata(submission)
     changes = []
     for name in (*db.CONTENT_EDIT_COLUMNS, 'platforms'):
+        if name not in proposed:
+            continue
         old, new = current[name], submission[name]
         if name == 'platforms':
             new = sorted(new)

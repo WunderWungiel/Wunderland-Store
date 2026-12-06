@@ -342,8 +342,16 @@ def preview_item(submission, content=None):
     else:
         icon_url = None
     names = platform_names()
-    item = {name: submission[name] for name in (
-        'title', 'description', 'publisher', 'version', 'latest_url', 'addon_text', 'category', 'content_type')}
+    # An update leaves the fields it doesn't change as they are on the live item now.
+    proposed = uploads.proposed_metadata(submission) if content else None
+
+    def value(name, column=None):
+        return submission[name] if proposed is None or (column or name) in proposed else content[name]
+
+    item = {name: value(name) for name in ('title', 'description', 'publisher', 'version', 'latest_url', 'addon_text')}
+    item.update(category=value('category', 'category_id'), content_type=value('content_type', 'category_id'))
+    platform_ids = (submission['platforms'] if proposed is None or 'platforms' in proposed
+                    else [platform['id'] for platform in content['platforms']])
     file_name = plan['file']['name'] if plan else uploads.names(submission)['file_name']
     if plan and plan['file']['old'] == file_name and not plan['file']['changed']:
         size = uploads.snapshot_item(content)['sizes']['file'].get(file_name)
@@ -355,7 +363,7 @@ def preview_item(submission, content=None):
         rating=0,
         meta_description='',
         platforms=[{'id': platform_id, 'name': names.get(platform_id, platform_id)}
-                   for platform_id in submission['platforms']],
+                   for platform_id in platform_ids],
         file=file_name,
         size=size,
         file_url=file_url(files['file']) if file_name else None,

@@ -463,6 +463,19 @@ def _run_update_approval_checks(run, ids, admin, client, staging, content):
     set_visible(content_id, True)
     fields.update(version='2.0', description='Updated description')
 
+    version_only = propose(version='2.0.1')
+    db.update_content(content_id, {'description': 'Fixed by an admin'})
+    run.check(admin, 'GET', f'/admin/submissions/{version_only}', 200, contains='2.0.1',
+              lacks=['Fixed by an admin', 'Changed on the live item since submitted'])
+    run.check(admin, 'GET', f'/admin/submissions/{version_only}/preview', 200, contains=['2.0.1', 'Fixed by an admin'],
+              lacks='Updated description')
+    approve(version_only)
+    run.verify('an update leaves fields it does not change as they are on the live item now', lambda: (
+        live()['version'] == '2.0.1' and live()['description'] == 'Fixed by an admin'
+        and [changes for _, _, _, changes in log_rows(version_only)] == [{'version': ['2.0', '2.0.1']}]))
+    db.update_content(content_id, {'description': 'Updated description'})
+    fields.update(version='2.0.1')
+
     combined = propose(file=upload('new.sis', b'new main'), addon_file_name='Renamed.zip',
                        icon=upload('better.png', png(32, 32)), remove_screenshot='2',
                        screenshots=upload('new.jpg', images[3]))
