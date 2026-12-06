@@ -21,7 +21,7 @@
                             </td>
                             <td class="contentType">
                                 <h2 class="title">
-                                    <a href="{{ url_for('submit.view', submission_id=submission['id']) }}">{{ submission['title'] or 'Untitled draft' }}</a>
+                                    <a href="{{ url_for('submit.view', submission_id=submission['id']) }}">{% if submission['base'] %}Update to {{ submission['base']['title'] }}{% else %}{{ submission['title'] or 'Untitled draft' }}{% endif %}</a>
                                 </h2>
                                 {{ submission_status(submission['status']) }} · {{ submission['created_at'].strftime('%Y-%m-%d') }}
                                 {% if submission['status'] == 'approved' and submission['content_id'] %}

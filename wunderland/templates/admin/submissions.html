@@ -26,6 +26,7 @@
                             <td class="contentType">
                                 <h2 class="title">
                                     <a href="{{ url_for('admin.review', submission_id=submission['id']) }}">{{ submission['title'] or 'Untitled draft' }}</a>
+                                    {% if submission['base'] %} · {{ 'Update to #' ~ submission['content_id'] if submission['content_id'] else 'Update to a deleted item' }}{% endif %}
                                 </h2>
                                 {% if submission['category'] %}{{ submission['content_type']['name'] }} / {{ submission['category']['name'] }} · {% endif %}
                                 by {{ submission['submitter_name'] or 'a deleted user' }} · {{ submission['created_at'].strftime('%Y-%m-%d %H:%M') }}

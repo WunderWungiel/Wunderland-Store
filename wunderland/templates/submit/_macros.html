@@ -4,14 +4,14 @@
 {%- endmacro %}
 
 {% macro staged_file(submission, row, endpoint='submit.file') -%}
-{{ row['original_name'] }} ({{ row['size'] | naturalsize }})
-{% if submission['status'] in ('draft', 'pending', 'rejected', 'withdrawn') %}
+{{ row['original_name'] }}{% if row['size'] is not none %} ({{ row['size'] | naturalsize }}){% endif %}
+{% if submission and submission['status'] in ('draft', 'pending', 'rejected', 'withdrawn') %}
 <a href="{{ url_for(endpoint, submission_id=submission['id'], file_id=row['id']) }}" class="linkButton">{{ 'View' if row['kind'] in ('icon', 'screenshot') else 'Download' }}</a>
 {% endif %}
 {%- endmacro %}
 
 {% macro list_icon(submission) -%}
-{%- if submission['published_icon'] -%}
+{%- if submission['published_icon'] and (not submission['base'] or submission['status'] == 'approved') -%}
 {{ url_for('content', filename='icons/' ~ submission['published_icon']) }}
 {%- elif submission['icon_file_id'] and submission['status'] != 'approved' -%}
 {{ url_for('submit.file', submission_id=submission['id'], file_id=submission['icon_file_id']) }}

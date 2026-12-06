@@ -67,6 +67,8 @@ FILE_LABELS = {'file': "File", 'addon': "Extra file", 'icon': "Icon", 'screensho
                'screenshots': "Screenshots"}
 # Error keys for file slots match the form names.
 SLOT_FIELDS = {'file': 'file', 'addon': 'addon_file', 'icon': 'icon', 'screenshot': 'screenshots'}
+SLOT_DIRECTORIES = {'file': 'files', 'addon': 'files', 'icon': 'icons', 'screenshot': 'screenshots'}
+ITEM_FILE_COLUMNS = {'file': 'file', 'addon': 'addon_file', 'icon': 'icon'}
 
 
 class PublishError(Exception):
@@ -185,13 +187,16 @@ def missing(state):
     for name in REQUIRED_FIELDS:
         if not state.get(name):
             problems[name] = f"{METADATA_FIELDS[name][0]} is required."
-    if not state.get('platforms'):
+    base = state.get('base')
+    if not state.get('platforms') and (base is None or base['platforms']):
         problems['platforms'] = "Pick at least one platform."
     files = state['files']
     if not files['file'] and not state.get('latest_url'):
         problems['file'] = "Upload a file or give a latest release URL."
     if shows_icons(state) and not files['icon'] and not state.get('no_icon'):
         problems['icon'] = "Upload an icon, or tick \"This content has no icon\"."
+    if base is not None and not _update_edited(state):
+        problems['update'] = "Change something before sending this update."
     return problems
 
 
@@ -317,8 +322,83 @@ def delete_staged(submission_id, tokens=None):
 
 def staged_file_path(submission_id, file_row):
     """The path of a staged file, or None when it's gone (swept, or already published)."""
+    if file_row['token'] is None:
+        return None
     path = staged_path(submission_id, file_row['token'])
     return path if os.path.isfile(path) else None
+
+
+def live_path(kind, name):
+    if not name or name in ('.', '..') or '/' in name or '\\' in name:
+        return None
+    return os.path.join(CONTENT_DIR, SLOT_DIRECTORIES[kind], name)
+
+
+def submission_file_path(submission_id, row):
+    if row['live_name'] is None:
+        return staged_file_path(submission_id, row)
+    path = live_path(row['kind'], row['live_name'])
+    return path if path and os.path.isfile(path) else None
+
+
+def snapshot_item(item):
+    """Capture the metadata and file names behind the form, including missing files."""
+    snapshot = {name: item[name] for name in db.CONTENT_EDIT_COLUMNS if name != 'category_id'}
+    snapshot['category_id'] = item['category']['id'] if 'category' in item else item['category_id']
+    snapshot['platforms'] = sorted(p['id'] if isinstance(p, dict) else p for p in item['platforms'])
+    snapshot.update({name: item[name] for name in (*ITEM_FILE_COLUMNS.values(), 'screenshot_prefix',
+                                                  'screenshot_count')})
+    snapshot['sizes'] = {kind: {} for kind in SLOT_DIRECTORIES}
+    for kind, _, name in _live_slots(snapshot):
+        path = live_path(kind, name)
+        try:
+            snapshot['sizes'][kind][name] = os.path.getsize(path) if path else None
+        except FileNotFoundError:
+            snapshot['sizes'][kind][name] = None
+    return snapshot
+
+
+def _live_slots(snapshot):
+    for kind, column in ITEM_FILE_COLUMNS.items():
+        name = snapshot[column]
+        if name and (kind != 'icon' or name != 'Store.png'):
+            yield kind, 0, name
+    for position in range(1, snapshot['screenshot_count'] + 1):
+        yield 'screenshot', position, f"{snapshot['screenshot_prefix']}{position}.jpg"
+
+
+def update_form_state(base):
+    state = {name: base[name] for name in (*db.CONTENT_EDIT_COLUMNS, 'platforms')}
+    state.update(base=base, no_icon=not base['icon'] or base['icon'] == 'Store.png',
+                 files={'file': None, 'addon': None, 'icon': None, 'screenshots': []})
+    for kind, position, name in _live_slots(base):
+        row = {'kind': kind, 'position': position, 'live_name': name, 'original_name': name,
+               'size': base['sizes'][kind][name], 'id': position, 'token': None}
+        if kind == 'screenshot':
+            state['files']['screenshots'].append(row)
+        else:
+            state['files'][kind] = row
+    return state
+
+
+def _update_edited(state):
+    base = state['base']
+    if any((state.get(name) or None) != (base[name] or None) for name in db.CONTENT_EDIT_COLUMNS):
+        return True
+    if sorted(state['platforms']) != base['platforms']:
+        return True
+    if state.get('addon_file_name') and state['addon_file_name'] != base['addon_file']:
+        return True
+    original = update_form_state(base)['files']
+    for kind in ('file', 'addon', 'icon', 'screenshots'):
+        before, after = original[kind], state['files'][kind]
+        if kind == 'screenshots':
+            if [row['live_name'] for row in before] != [row['live_name'] for row in after]:
+                return True
+        elif (before is None) != (after is None) or (
+                before is not None and (not isinstance(after, dict) or before['live_name'] != after['live_name'])):
+            return True
+    return False
 
 
 # Saving forms
@@ -334,7 +414,7 @@ def _proposal(submission, values, platforms, files):
     return state
 
 
-def save_form(submission, form, files, user_id, fields, strict):
+def save_form(submission, form, files, user_id, fields, strict, *, cursor=None, starting_update=False):
     """Apply a submit, edit or admin form to a submission.
 
     fields names the metadata fields the form carries (none for a file-only form).
@@ -352,6 +432,17 @@ def save_form(submission, form, files, user_id, fields, strict):
     values, platforms, errors = clean_metadata(form, fields)
     notices, warnings = [], []
     current = submission['files']
+    if submission.get('base') is not None:
+        # Preserve existing values that the form displayed as-is, including legacy metadata.
+        for name in db.CONTENT_EDIT_COLUMNS:
+            if name in fields and name != 'category_id':
+                raw = (form.get(name) or '').replace('\r\n', '\n').replace('\r', '\n')
+                if raw == (submission.get(name) or ''):
+                    errors.pop(name, None)
+                    values.pop(name, None)
+
+    def screenshot_input(row):
+        return row['position'] if starting_update else row['id']
 
     # Uploads, checked but not staged yet.
     uploads = {}
@@ -365,10 +456,10 @@ def save_form(submission, form, files, user_id, fields, strict):
                 uploads[kind] = storage
                 warnings += file_warnings
 
-    screenshot_ids = {row['id'] for row in current['screenshots']}
+    screenshot_ids = {screenshot_input(row): row['id'] for row in current['screenshots']}
     replaced_screenshots = {}
     for row in current['screenshots']:
-        storage = files.get(f"screenshot_{row['id']}")
+        storage = files.get(f"screenshot_{screenshot_input(row)}")
         if storage and storage.filename:
             error, _ = check_file('screenshot', storage)
             if error:
@@ -391,7 +482,18 @@ def save_form(submission, form, files, user_id, fields, strict):
     removed_screenshots = set()
     for value in form.getlist('remove_screenshot'):
         if value.isdigit() and int(value) in screenshot_ids:
-            removed_screenshots.add(int(value))
+            removed_screenshots.add(screenshot_ids[int(value)])
+
+    if submission.get('base') is not None:
+        if (remove['addon'] or not current['addon']) and 'addon' not in uploads:
+            values['addon_file_name'] = None
+        elif 'addon_file_name' in form:
+            requested = form['addon_file_name'].strip() or None
+            error = name_error('addon_file_name', requested) if requested else None
+            if error:
+                errors['addon_file_name'] = error
+            else:
+                values['addon_file_name'] = requested
 
     def decide():
         """The state after the changes, with the icon rules applied to uploads and removals."""
@@ -421,7 +523,7 @@ def save_form(submission, form, files, user_id, fields, strict):
     if strict:
         before = missing(submission)
         for name, message in missing(state).items():
-            if name in before:
+            if name in before or name == 'update':
                 continue  # it was missing already; this save didn't cause it
             errors[name] = message + " The change wasn't saved."
             if name == 'platforms':
@@ -471,7 +573,7 @@ def save_form(submission, form, files, user_id, fields, strict):
                            stage_file(submission_id, storage.stream, original_name(storage))))
 
         obsolete = []
-        with db.pool.connection() as connection, connection.cursor() as cursor:
+        with db._cursor(cursor) as cursor:
             def remove_row(file_id):
                 # None when another request removed it first.
                 row = db.delete_submission_file(submission_id, file_id, cursor)
@@ -532,6 +634,38 @@ def create_submission(form, files, user_id):
     return submission_id, errors, notices, warnings
 
 
+def start_update(content_id, form, files, user_id, *, include_hidden=False, base=None):
+    """Create and save an update in one transaction. Return None if the item is unavailable."""
+    submission_id = None
+    try:
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            item = db.lock_content(cursor, content_id)
+            if not item or item['taken_down_at'] or (not item['visible'] and not include_hidden):
+                return None
+            if base is None:
+                base = snapshot_item(item)
+            initial = update_form_state(base)
+            values = {name: initial[name] for name in (*db.CONTENT_EDIT_COLUMNS, 'no_icon')}
+            submission_id = db.create_submission(user_id, values, platforms=base['platforms'], cursor=cursor,
+                                                 content_id=content_id, base=base)
+            for kind, position, name in _live_slots(base):
+                db.set_submission_file(submission_id, kind, position, None, name, base['sizes'][kind][name],
+                                       None, user_id, cursor=cursor, live_name=name)
+            submission = db.get_submission(submission_id, cursor=cursor)
+            errors, notices, warnings = save_form(submission, form, files, user_id, USER_FIELDS, strict=False,
+                                                 cursor=cursor, starting_update=True)
+            problems = missing(db.get_submission(submission_id, cursor=cursor))
+            if not errors and not problems:
+                db.update_submission(submission_id, status='pending', cursor=cursor)
+    except BaseException:
+        if submission_id is not None:
+            delete_staged(submission_id)
+        raise
+    for name, message in problems.items():
+        errors.setdefault(name, message)
+    return submission_id, errors, notices, warnings
+
+
 def send_for_review(submission_id):
     """Move a draft to pending if nothing is missing; returns what's missing."""
     submission = db.get_submission(submission_id)
@@ -544,11 +678,17 @@ def send_for_review(submission_id):
 def copy_submission(submission, user_id):
     """A new draft with a submission's metadata and the staged files still kept ("Submit again")."""
     fields = {name: submission[name] for name in db.SUBMISSION_FIELDS if name != 'reviewer_note'}
-    new_id = db.create_submission(user_id, fields, platforms=submission['platforms'])
+    base = submission['base']
+    new_id = db.create_submission(user_id, fields, platforms=submission['platforms'],
+                                  content_id=submission['content_id'] if base is not None else None, base=base)
     try:
         rows = [row for kind in ('file', 'addon', 'icon') if (row := submission['files'][kind])]
         rows += submission['files']['screenshots']
         for row in rows:
+            if row['live_name'] is not None:
+                db.set_submission_file(new_id, row['kind'], row['position'], None, row['original_name'],
+                                       row['size'], None, row['uploaded_by'], live_name=row['live_name'])
+                continue
             path = staged_file_path(submission['id'], row)
             if not path:
                 continue
@@ -722,6 +862,11 @@ def approval_problems(submission, cursor=None):
         field = SLOT_FIELDS[row['kind']]
         if row['kind'] == 'icon' and not has_icon(submission):
             continue  # not published
+        if row['live_name'] is not None:
+            needs_source = row['kind'] == 'screenshot' or (row['kind'] == 'addon' and submission['addon_file_name'])
+            if needs_source and not submission_file_path(submission['id'], row):
+                problems[field] = f"{row['live_name']} is missing from the live item; remove or replace it."
+            continue
         path = staged_file_path(submission['id'], row)
         if not path:
             problems[field] = f"{row['original_name']} is no longer stored; upload it again."
@@ -730,6 +875,11 @@ def approval_problems(submission, cursor=None):
                 error, _ = check_image(row['kind'], source.read(24))
             if error:
                 problems[field] = f"{row['original_name']}: {error}"
+
+    if submission.get('base') is not None:
+        if submission['content_id'] is None:
+            problems['update'] = "The item no longer exists."
+        return problems
 
     chosen = names(submission, cursor)
     for name in NAMING_FIELDS:
@@ -763,6 +913,8 @@ def publish(submission_id, admin_id, visible=True):
             submission = db.get_submission(submission_id, cursor=cursor, for_update=True)
             if not submission:
                 raise PublishError("This submission no longer exists.")
+            if submission['base'] is not None:
+                raise PublishError("This submission is an update to an existing item.")
             if submission['status'] == 'approved':
                 raise PublishError("This submission is already approved.")
             if submission['status'] != 'pending':

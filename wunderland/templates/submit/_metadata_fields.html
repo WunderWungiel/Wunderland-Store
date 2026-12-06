@@ -15,7 +15,7 @@
                                         {% endfor %}
                                     </select>
 
-                                    <label for="platforms">Platforms: <span class="mark">*</span></label>
+                                    <label for="platforms">Platforms:{% if not base or base['platforms'] %} <span class="mark">*</span>{% endif %}</label>
                                     {{ m.error('platforms') }}
                                     <select id="platforms" name="platforms" multiple="multiple" size="{{ [platforms|length, 6]|min }}">
                                         {% for platform in platforms %}

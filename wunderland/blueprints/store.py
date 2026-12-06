@@ -65,7 +65,8 @@ def item(content_id):
         f"{item['title']} by {item['publisher']}, in {item['category']['name']} {item['content_type']['name'].lower()}"
     )
 
-    return render_template("item.html", item=item, recommended=recommended)
+    open_update = db.get_open_update(g.user['id'], content_id) if g.user and item['visible'] else None
+    return render_template("item.html", item=item, recommended=recommended, open_update=open_update)
 
 
 @store.route("/content/<int:content_id>/images")

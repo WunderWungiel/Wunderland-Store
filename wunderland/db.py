@@ -444,7 +444,8 @@ def get_submissions_for_content(content_id):
             cursor.execute("""
                 SELECT submissions.id, submissions.status, submissions.created_at, users.username
                 FROM submissions LEFT JOIN users ON users.id = submissions.user_id
-                WHERE submissions.content_id = %s ORDER BY submissions.id
+                WHERE submissions.content_id = %s AND submissions.base IS NULL
+                ORDER BY submissions.id
             """, (content_id,))
             return cursor.fetchall()
 
@@ -1120,19 +1121,29 @@ def _set_submission_platforms(cursor, submission_id, platforms):
         )
 
 
-def create_submission(user_id, fields, platforms=None, status='draft', cursor=None):
+def create_submission(user_id, fields, platforms=None, status='draft', cursor=None, *, content_id=None, base=None):
     """Insert a submission with the given SUBMISSION_FIELDS; returns its ID."""
     _check_fields(fields)
-    columns = ['user_id', 'status', *fields]
+    columns = ['user_id', 'status', 'content_id', 'base', *fields]
     placeholders = ', '.join(['%s'] * len(columns))
     with _cursor(cursor) as cursor:
         cursor.execute(
             f"INSERT INTO submissions ({', '.join(columns)}) VALUES ({placeholders}) RETURNING id",
-            [user_id, status, *fields.values()]
+            [user_id, status, content_id, Jsonb(base) if base is not None else None, *fields.values()]
         )
         submission_id = cursor.fetchone()['id']
         _set_submission_platforms(cursor, submission_id, platforms)
     return submission_id
+
+
+def get_open_update(user_id, content_id):
+    with _cursor(None) as cursor:
+        cursor.execute("""
+            SELECT id FROM submissions
+            WHERE user_id = %s AND content_id = %s AND base IS NOT NULL AND status IN ('draft', 'pending')
+        """, (user_id, content_id))
+        row = cursor.fetchone()
+        return row['id'] if row else None
 
 
 def get_submission(submission_id, cursor=None, for_update=False):
@@ -1232,8 +1243,8 @@ def touch_submission(cursor, submission_id):
 
 
 def set_submission_file(submission_id, kind, position, token, original_name, size, sha256, uploaded_by,
-                        cursor=None):
-    """Put a staged file in its slot (kind, position), replacing what was there.
+                        cursor=None, *, live_name=None):
+    """Put a staged or live file in its slot (kind, position), replacing what was there.
 
     Returns the token of the replaced file, whose staged copy the caller deletes, or None.
     """
@@ -1246,12 +1257,13 @@ def set_submission_file(submission_id, kind, position, token, original_name, siz
         old = cursor.fetchone()
         cursor.execute("""
             INSERT INTO submission_files (submission_id, kind, position, token, original_name, size, sha256,
-                                          uploaded_by)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                                          uploaded_by, live_name)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (submission_id, kind, position) DO UPDATE SET
                 token = EXCLUDED.token, original_name = EXCLUDED.original_name, size = EXCLUDED.size,
-                sha256 = EXCLUDED.sha256, uploaded_by = EXCLUDED.uploaded_by, created_at = NOW()
-        """, (submission_id, kind, position, token, original_name, size, sha256, uploaded_by))
+                sha256 = EXCLUDED.sha256, uploaded_by = EXCLUDED.uploaded_by, live_name = EXCLUDED.live_name,
+                created_at = NOW()
+        """, (submission_id, kind, position, token, original_name, size, sha256, uploaded_by, live_name))
         touch_submission(cursor, submission_id)
     return old['token'] if old else None
 
@@ -1319,7 +1331,8 @@ def move_screenshot(submission_id, file_id, offset, cursor=None):
 def delete_submission_files(submission_id, cursor=None):
     """Forget every staged file of a submission (after its directory is removed)."""
     with _cursor(cursor) as cursor:
-        cursor.execute("DELETE FROM submission_files WHERE submission_id = %s", (submission_id,))
+        cursor.execute("DELETE FROM submission_files WHERE submission_id = %s AND token IS NOT NULL",
+                       (submission_id,))
 
 
 def delete_submission(submission_id, cursor=None):

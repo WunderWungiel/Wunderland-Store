@@ -90,7 +90,8 @@
                                     {% if files[kind] %}
                                     {% if kind == 'icon' %}<img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=files['icon']['id']) }}" width="46" height="46" alt="Icon"/><br/>{% endif %}
                                     {{ m.staged_file(submission, files[kind]) }}<br/>
-                                    <span class="hint">SHA-256 {{ files[kind]['sha256'][:12] }} · uploaded by {{ 'an admin' if files[kind]['uploaded_by'] != submission['user_id'] else 'the submitter' }}</span>
+                                    {% if files[kind]['live_name'] %}<span class="hint">Kept from the live item</span>
+                                    {% else %}<span class="hint">SHA-256 {{ files[kind]['sha256'][:12] }} · uploaded by {{ 'an admin' if files[kind]['uploaded_by'] != submission['user_id'] else 'the submitter' }}</span>{% endif %}
                                     {% elif kind == 'icon' and submission['no_icon'] %}None: the store's default icon
                                     {% else %}None{% endif %}
                                     {% if editable %}
@@ -116,7 +117,8 @@
                                 <td>
                                     <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" height="80" alt="Screenshot {{ loop.index }}"/><br/>
                                     {{ m.staged_file(submission, row) }}
-                                    <span class="hint">SHA-256 {{ row['sha256'][:12] }}</span>
+                                    {% if row['live_name'] %}<span class="hint">Kept from the live item</span>
+                                    {% else %}<span class="hint">SHA-256 {{ row['sha256'][:12] }}</span>{% endif %}
                                     {% if editable %}
                                     {% for direction, shown in (('up', not loop.first), ('down', not loop.last)) if shown %}
                                     <form action="{{ url_for('admin.move_screenshot', submission_id=submission['id'], file_id=row['id']) }}" method="post" class="inline">

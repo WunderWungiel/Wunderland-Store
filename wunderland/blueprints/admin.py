@@ -2,6 +2,7 @@
 import os
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
+from psycopg.errors import UniqueViolation
 
 from .. import db, editing, helpers, notify, uploads
 from ..access import admin_required
@@ -280,6 +281,11 @@ def reopen(submission_id):
         return back(submission_id)
     try:
         uploads.reopen(submission, g.user['id'])
+    except UniqueViolation as error:
+        if error.diag.constraint_name != 'submissions_open_update_idx':
+            raise
+        flash("The submitter already has an open update for this item.", "danger")
+        return back(submission_id)
     except ValueError:
         flash("Only rejected submissions can be reopened.", "danger")
         return back(submission_id)

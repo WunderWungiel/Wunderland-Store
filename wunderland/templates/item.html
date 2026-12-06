@@ -28,6 +28,15 @@
                     {% elif is_admin() %}
                     <div class="alert alert-info">Admin: <a href="{{ url_for('admin.edit', content_id=item['id']) }}">Edit this item</a></div>
                     {% endif %}
+                    {% if not preview and item['visible'] %}
+                    <p class="actions">
+                        {% if open_update %}
+                        <a href="{{ url_for('submit.edit', submission_id=open_update) }}">You have an open update for this item</a>
+                        {% else %}
+                        <a href="{{ url_for('submit.update', content_id=item['id']) }}">Submit an update</a>
+                        {% endif %}
+                    </p>
+                    {% endif %}
                     <div class="contentItem" id="{{ item['id'] }}">
                         <table class="contentInfo">
                             <tr>

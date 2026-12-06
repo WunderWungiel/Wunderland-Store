@@ -9,7 +9,7 @@
             <div id="views">
                 <div class="view">
                     <div class="contentItem">
-                        <h1>{{ submission['title'] or 'Untitled draft' }}</h1>
+                        <h1>{% if submission['base'] %}Update to {{ submission['base']['title'] }}{% else %}{{ submission['title'] or 'Untitled draft' }}{% endif %}</h1>
                         <p>Status: <b>{{ submission_status(submission['status']) }}</b>
                         {% if submission['status'] == 'approved' and submission['content_id'] %}
                         · <a href="{{ url_for('store.item', content_id=submission['content_id']) }}">See it in the store</a>

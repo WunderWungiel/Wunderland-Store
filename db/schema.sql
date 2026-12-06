@@ -396,12 +396,17 @@ CREATE TABLE public.submission_files (
     submission_id integer NOT NULL,
     kind text NOT NULL,
     "position" integer DEFAULT 0 NOT NULL,
-    token text NOT NULL,
+    token text,
     original_name text NOT NULL,
-    size bigint NOT NULL,
-    sha256 text NOT NULL,
+    size bigint,
+    sha256 text,
     uploaded_by integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    live_name text,
+    CONSTRAINT submission_files_source_check CHECK (
+        (token IS NULL) <> (live_name IS NULL)
+        AND (token IS NULL OR (sha256 IS NOT NULL AND size IS NOT NULL))
+    ),
     CONSTRAINT submission_files_kind_check CHECK ((kind = ANY (ARRAY['file'::text, 'addon'::text, 'icon'::text, 'screenshot'::text])))
 );
 
@@ -463,6 +468,7 @@ CREATE TABLE public.submissions (
     reviewed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    base jsonb,
     CONSTRAINT submissions_complete_check CHECK (((status = 'draft'::text) OR ((title IS NOT NULL) AND (category_id IS NOT NULL) AND (publisher IS NOT NULL) AND (version IS NOT NULL)))),
     CONSTRAINT submissions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'pending'::text, 'approved'::text, 'rejected'::text, 'withdrawn'::text])))
 );
@@ -887,6 +893,9 @@ CREATE INDEX submissions_status_idx ON public.submissions USING btree (status, c
 --
 
 CREATE INDEX submissions_user_id_idx ON public.submissions USING btree (user_id);
+
+CREATE UNIQUE INDEX submissions_open_update_idx ON public.submissions (user_id, content_id)
+    WHERE base IS NOT NULL AND status IN ('draft', 'pending');
 
 
 --

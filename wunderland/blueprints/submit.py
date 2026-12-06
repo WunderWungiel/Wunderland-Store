@@ -1,5 +1,7 @@
 """The user side of submissions: upload content, then follow and change it until it's reviewed."""
-from flask import Blueprint, abort, flash, g, redirect, render_template, request, send_file, url_for
+from flask import Blueprint, abort, current_app, flash, g, redirect, render_template, request, send_file, url_for
+from itsdangerous import BadSignature, URLSafeSerializer
+from psycopg.errors import UniqueViolation
 
 from .. import db, helpers, uploads
 from ..access import is_admin, login_required
@@ -49,20 +51,33 @@ def form_values(submission=None):
         values = {name: request.form.get(name, '') for name in uploads.USER_FIELDS}
         values['platforms'] = request.form.getlist('platforms')
         values['no_icon'] = bool(request.form.get('no_icon'))
+        values['addon_file_name'] = request.form.get('addon_file_name', '')
         return values
     if submission is None:
         return {'platforms': [], 'no_icon': False}
     values = {name: submission.get(name) or '' for name in uploads.USER_FIELDS}
     values['platforms'] = submission['platforms']
     values['no_icon'] = submission['no_icon']
+    values['addon_file_name'] = submission.get('addon_file_name') or ''
     return values
 
 
-def render_form(submission=None, errors=None, status=200):
+def update_snapshot_signer():
+    return URLSafeSerializer(current_app.secret_key, salt='submission-update-snapshot')
+
+
+def render_form(submission=None, errors=None, status=200, *, item=None):
+    initial = uploads.update_form_state(uploads.snapshot_item(item)) if item else None
+    update_item = item
+    if submission and submission['base'] is not None:
+        update_item = db.get_item(submission['content_id'], include_hidden=is_admin())
     return render_template(
         "submit/form.html",
         submission=submission,
-        values=form_values(submission),
+        update_item=update_item,
+        initial=initial,
+        update_snapshot=update_snapshot_signer().dumps([g.user['id'], item['id'], initial['base']]) if initial else None,
+        values=form_values(submission or initial),
         errors=errors or {},
         still_missing=uploads.missing(submission) if submission and submission['status'] == 'draft' else {},
         categories=db.get_categories(),
@@ -111,6 +126,48 @@ def upload():
         return redirect(url_for('store.item', content_id=content['id']))
 
     flash("Thanks! Your submission is waiting for review.", "success")
+    return redirect(url_for('.view', submission_id=submission_id))
+
+
+@submit.route("/content/<int:content_id>/update", methods=['GET', 'POST'])
+@login_required
+@helpers.accepts_uploads
+def update(content_id):
+    item = db.get_item(content_id, include_hidden=is_admin())
+    if not item or item['taken_down_at']:
+        abort(404)
+    if update_id := db.get_open_update(g.user['id'], content_id):
+        return redirect(url_for('.edit', submission_id=update_id))
+    if open_submission_limit_reached():
+        flash(limit_message(), "danger")
+        return redirect(url_for('.submissions'))
+    if request.method == 'GET':
+        return render_form(item=item)
+
+    base = None
+    if token := request.form.get('update_snapshot'):
+        try:
+            user_id, item_id, base = update_snapshot_signer().loads(token)
+        except BadSignature:
+            abort(400)
+        if (user_id, item_id) != (g.user['id'], content_id):
+            abort(400)
+    try:
+        result = uploads.start_update(content_id, request.form, request.files, g.user['id'],
+                                      include_hidden=is_admin(), base=base)
+    except UniqueViolation as error:
+        if error.diag.constraint_name != 'submissions_open_update_idx':
+            raise
+        update_id = db.get_open_update(g.user['id'], content_id)
+        return redirect(url_for('.edit', submission_id=update_id) if update_id else url_for('.submissions'))
+    if result is None:
+        abort(404)
+    submission_id, errors, notices, warnings = result
+    flash_messages(notices, warnings)
+    if errors:
+        flash("Your update was saved as a draft. Fix what's marked below, then send it for review.", "danger")
+        return render_form(db.get_submission(submission_id), errors, 400)
+    flash("Thanks! Your update is waiting for review.", "success")
     return redirect(url_for('.view', submission_id=submission_id))
 
 
@@ -186,10 +243,18 @@ def again(submission_id):
     submission = own_submission(submission_id)
     if submission['status'] != 'rejected':
         abort(404)
+    if submission['base'] is not None and (update_id := db.get_open_update(g.user['id'], submission['content_id'])):
+        return redirect(url_for('.edit', submission_id=update_id))
     if open_submission_limit_reached():
         flash(limit_message(), "danger")
         return redirect(url_for('.view', submission_id=submission_id))
-    new_id = uploads.copy_submission(submission, g.user['id'])
+    try:
+        new_id = uploads.copy_submission(submission, g.user['id'])
+    except UniqueViolation as error:
+        if error.diag.constraint_name != 'submissions_open_update_idx':
+            raise
+        flash("You already have an open update for this item.", "danger")
+        return redirect(url_for('.submissions'))
     flash("A new draft was made from your submission. Change what the reviewers asked for, then send it.", "success")
     return redirect(url_for('.edit', submission_id=new_id))
 
@@ -197,14 +262,16 @@ def again(submission_id):
 @submit.route("/submissions/<int:submission_id>/files/<int:file_id>")
 @login_required
 def file(submission_id, file_id):
-    """A staged file, for its submitter and for admins. Never cached by shared caches."""
+    """A submission's file, for its submitter and for admins. Never cached by shared caches."""
     submission = db.get_submission(submission_id)
     if not submission or (submission['user_id'] != g.user['id'] and not is_admin()):
         abort(404)
     files = submission['files']
     rows = [row for kind in ('file', 'addon', 'icon') if (row := files[kind])] + files['screenshots']
     row = next((row for row in rows if row['id'] == file_id), None)
-    path = uploads.staged_file_path(submission_id, row) if row else None
+    if row and row['live_name'] is not None and submission['content_id'] is None:
+        abort(404)
+    path = uploads.submission_file_path(submission_id, row) if row else None
     if not path:
         abort(404)
 

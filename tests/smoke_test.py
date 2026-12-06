@@ -323,7 +323,66 @@ def run_submission_checks(run, ids):
             client = _run_submission_checks(run, ids, staging, content)
             if client:
                 admin, published_id = _run_admin_checks(run, ids, staging, content, client)
+                _run_update_checks(run, ids, admin, client, content)
                 _run_editing_checks(run, ids, admin, client, published_id, content)
+
+
+def _run_update_checks(run, ids, admin, client, content):
+    content_id = ids['content_id']
+    path = f'/content/{content_id}/update'
+    item = db.get_item(content_id)
+    run.check(app.test_client(), 'GET', path, 302, location='/login?next=')
+    run.check(client, 'GET', f"/content/{ids['hidden_id']}/update", 404)
+    run.check(client, 'GET', f'/item/{content_id}', 200, contains='Submit an update')
+    run.check(client, 'GET', path, 200, contains=['Update to', 'Extra file name', 'Line one'],
+              lacks='Publish now')
+    with mock.patch.dict(config, {'max_pending_submissions': 0}):
+        run.check(client, 'GET', path, 302, location='/submissions')
+
+    fields = {name: item[name] or '' for name in db.CONTENT_EDIT_COLUMNS if name != 'category_id'}
+    fields.update(csrf_token=csrf_token(client), category_id=str(item['category']['id']),
+                  platforms=[platform['id'] for platform in item['platforms']])
+    run.check(client, 'POST', path, 400, data=fields, contains='Change something before sending this update')
+    submission_id = latest_submission_id()
+    submission = db.get_submission(submission_id)
+    run.verify('update draft snapshots the live item and references its files', lambda: (
+        submission['status'] == 'draft' and submission['content_id'] == content_id
+        and submission['base']['title'] == item['title'] and submission['files']['file']['token'] is None
+        and submission['files']['file']['live_name'] == item['file']
+        and submission['files']['screenshots'][0]['live_name'] == item['screenshots'][0]) or submission)
+    edit = f'/submissions/{submission_id}/edit'
+    run.check(client, 'GET', path, 302, location=edit)
+    run.check(client, 'GET', f'/item/{content_id}', 200, contains=edit)
+    other = app.test_client()
+    login(run, other, OTHER_EMAIL, USER_PASSWORD)
+    file_url = f"/submissions/{submission_id}/files/{submission['files']['file']['id']}"
+    live_file = os.path.join(content, 'files', item['file'])
+    with open(live_file, 'xb') as destination:
+        destination.write(b'live bytes')
+    try:
+        run.check(client, 'GET', file_url, 200, contains='live bytes')
+        run.check(other, 'GET', file_url, 404)
+    finally:
+        os.unlink(live_file)
+    run.check(client, 'POST', edit, 302, location=f'/submissions/{submission_id}',
+              data={**fields, 'version': '2.0', 'send': 'Send for review'})
+    run.check(client, 'GET', '/submissions', 200, contains=f"Update to {item['title']}")
+    run.check(admin, 'GET', '/admin/submissions', 200, contains=f'Update to #{content_id}')
+    run.check(client, 'POST', f'/submissions/{submission_id}/withdraw', 302, location='/submissions',
+              data={'csrf_token': csrf_token(client)})
+    run.verify('withdrawing an update keeps its live rows', lambda: (
+        db.get_submission(submission_id)['files']['file']['live_name'] == item['file']))
+    run.check(client, 'POST', path, 302, location='/submissions/',
+              data={**fields, 'version': '2.1'})
+    rejected = latest_submission_id()
+    run.check(admin, 'POST', f'/admin/submissions/{rejected}/reject', 302, location='/admin/submissions',
+              data={'csrf_token': csrf_token(admin), 'reason': 'Please test the new version.'})
+    run.check(client, 'POST', f'/submissions/{rejected}/again', 302, location='/edit',
+              data={'csrf_token': csrf_token(client)})
+    copied = db.get_submission(latest_submission_id())
+    run.verify('submitting again copies live rows and keeps the original snapshot', lambda: (
+        copied['status'] == 'draft' and copied['base'] == submission['base']
+        and copied['files']['file']['live_name'] == item['file']) or copied)
 
 
 def _run_submission_checks(run, ids, staging, content):

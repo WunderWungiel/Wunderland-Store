@@ -2,31 +2,41 @@
 {% import "submit/_macros.html" as m with context %}
 
 {% set noindex = true %}
+{% set base = initial['base'] if initial else (submission['base'] if submission else none) %}
 
-{% block title %}{{ 'Edit ' ~ (submission['title'] or 'draft') if submission else 'Upload' }} • Wunderland Store{% endblock %}
+{% block title %}{{ 'Update to ' ~ base['title'] if base else ('Edit ' ~ (submission['title'] or 'draft') if submission else 'Upload') }} • Wunderland Store{% endblock %}
 
 {% block content %}
             <div id="views">
                 <div class="view">
                     <div class="contentItem">
+                        {% if base %}
+                        <h1>Update to {{ base['title'] }}{% if update_item %} (#{{ update_item['id'] }}){% elif submission['content_id'] %} (#{{ submission['content_id'] }}){% endif %}</h1>
+                        {% if update_item %}
+                        <p><img src="{{ url_for('content', filename='icons/' ~ update_item['icon']) }}" width="46" height="46" alt=""/>
+                        <a href="{{ url_for('store.item', content_id=update_item['id']) }}">View item</a></p>
+                        {% endif %}
+                        {% else %}
                         <h1>{{ 'Edit: ' ~ (submission['title'] or 'Untitled draft') if submission else 'Upload content' }}</h1>
+                        {% endif %}
                         {% if submission %}
                         <p>Status: <b>{{ submission_status(submission['status']) }}</b></p>
                         {% if submission['status'] == 'pending' %}
                         <p class="hint">It's waiting for review, so changes that would leave something required empty aren't saved.</p>
                         {% endif %}
                         {{ m.still_missing_list(still_missing) }}
-                        {% else %}
+                        {% elif not initial %}
                         <p>Share an app, game or theme. A reviewer checks every upload before it appears in the store. Fields marked <span class="mark">*</span> are required.</p>
                         {% endif %}
                         <div id="uploadField">
-                            <form action="{{ url_for('submit.edit', submission_id=submission['id']) if submission else url_for('submit.upload') }}" method="post" class="Form submitForm" enctype="multipart/form-data">
+                            <form action="{{ url_for('submit.edit', submission_id=submission['id']) if submission else (url_for('submit.update', content_id=update_item['id']) if initial else url_for('submit.upload')) }}" method="post" class="Form submitForm" enctype="multipart/form-data">
                                 <fieldset>
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                    {% if update_snapshot %}<input type="hidden" name="update_snapshot" value="{{ update_snapshot }}"/>{% endif %}
 {% include "submit/_metadata_fields.html" %}
 
                                     <h3>Files</h3>
-                                    {% set files = submission['files'] if submission else {} %}
+                                    {% set files = (submission or initial)['files'] if submission or initial else {} %}
 
                                     <label for="file">File: <span class="mark">*</span></label>
                                     {{ m.error('file') }}
@@ -41,7 +51,7 @@
                                     {{ m.error('icon') }}
                                     {% if files.get('icon') %}
                                     <span class="current">
-                                        <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=files['icon']['id']) }}" width="46" height="46" alt="Icon"/>
+                                        <img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=files['icon']['id']) if submission else url_for('content', filename='icons/' ~ files['icon']['live_name']) }}" width="46" height="46" alt="Icon"/>
                                         {{ m.staged_file(submission, files['icon']) }}
                                         <label class="forCheckbox"><input type="checkbox" name="remove_icon" value="1"/> Remove</label></span>
                                     {% endif %}
@@ -52,7 +62,12 @@
                                     {{ m.error('screenshots') }}
                                     {% for row in files.get('screenshots', []) %}
                                     <span class="current">{{ loop.index }}. {{ m.staged_file(submission, row) }}
-                                        <label class="forCheckbox"><input type="checkbox" name="remove_screenshot" value="{{ row['id'] }}"/> Remove</label></span>
+                                        <label class="forCheckbox"><input type="checkbox" name="remove_screenshot" value="{{ row['id'] }}"/> Remove</label>
+                                        {% if base %}
+                                        <label for="screenshot_{{ row['id'] }}">Replace screenshot {{ loop.index }}</label>
+                                        <input type="file" id="screenshot_{{ row['id'] }}" name="screenshot_{{ row['id'] }}" accept="image/jpeg"/>
+                                        {% endif %}
+                                    </span>
                                     {% endfor %}
                                     <input type="file" id="screenshots" name="screenshots" multiple="multiple" accept="image/jpeg"/>
                                     {% if files.get('screenshots') %}<span class="hint">New screenshots are added after these.</span>{% endif %}
@@ -66,8 +81,16 @@
                                     <input type="file" id="addon_file" name="addon_file"/>
                                     <span class="hint">Optional, like a data file or a patch, described by the extra file text.</span>
 
+                                    {% if base %}
+                                    <label for="addon_file_name">Extra file name:</label>
+                                    {{ m.error('addon_file_name') }}
+                                    <input type="text" id="addon_file_name" name="addon_file_name" value="{{ values['addon_file_name'] }}" maxlength="128"/>
+                                    <span class="hint">{% if base['addon_file'] %}Current name: {{ base['addon_file'] }}. {% endif %}Leave blank to name the file automatically.</span>
+                                    {% endif %}
                                     <br/><br/>
-                                    {% if not submission %}
+                                    {% if initial %}
+                                    <input type="submit" class="Btn" value="Send for review"/>
+                                    {% elif not submission %}
                                     {% if is_admin() %}
                                     <label class="forCheckbox"><input type="checkbox" name="publish_now" value="1"/> Publish now</label>
                                     <span class="hint">Approves it straight away if nothing is missing, with the default file names. Otherwise it's saved like any other upload.</span>
