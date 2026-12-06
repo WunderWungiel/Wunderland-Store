@@ -739,21 +739,36 @@ def save_news(post):
         flash("Nothing was saved; see below.", "danger")
         return render_news(post, values, updated_at, errors, 400)
     if post is None:
-        news_id = news.create(values['title'], values['text'], g.user['id'])
+        try:
+            news_id = news.create(values['title'], values['text'], g.user['id'])
+        except news.NewsError as error:
+            flash("Nothing was saved; see below.", "danger")
+            return render_news(None, values, errors=error.fields, status=400)
         flash("Saved: it's on the news page now.", "success")
         return redirect(url_for('.news_edit', news_id=news_id))
     unchanged = values['title'] == post['title'] and values['text'] == news.source(post)
     try:
-        if not news.edit(post['id'], values['title'], values['text'], updated_at, g.user['id']):
-            abort(404)
+        found = news.edit(post['id'], values['title'], values['text'], updated_at, g.user['id'])
     except news.NewsError as error:
-        current = get_news_or_404(post['id'])
+        current = db.get_news_row(post['id'])
+        if not current:
+            return deleted_meanwhile(values)
         flash("Nothing was saved; see below.", "danger")
+        if 'stale' not in error.fields:
+            return render_news(post, values, updated_at, error.fields, 400)
         # The form now carries the current version, so saving again replaces it on purpose.
         return render_news(current, values, news.stamp(current), error.fields, 409, current={
             'title': current['title'], 'html': db.render_markdown(news.source(current))})
+    if not found:
+        return deleted_meanwhile(values)
     flash("Nothing changed." if unchanged else "Saved.", "info" if unchanged else "success")
     return redirect(url_for('.news_edit', news_id=post['id']))
+
+
+def deleted_meanwhile(values):
+    """The admin's text, in the form for a new post, after the post they edited was deleted."""
+    return render_news(None, values, errors={'stale': "This post was deleted while you edited it. Your text is "
+                                                      "below: Save makes it a new post."}, status=404)
 
 
 @admin.route("/news/new", methods=['GET', 'POST'])
@@ -767,9 +782,12 @@ def news_new():
 @admin.route("/news/<int:news_id>", methods=['GET', 'POST'])
 @admin_required
 def news_edit(news_id):
-    post = get_news_or_404(news_id)
     if request.method == 'POST':
+        post = db.get_news_row(news_id)
+        if not post:
+            return deleted_meanwhile(news.clean(request.form)[0])
         return save_news(post)
+    post = get_news_or_404(news_id)
     return render_news(post, {'title': post['title'], 'text': news.source(post)}, news.stamp(post))
 
 

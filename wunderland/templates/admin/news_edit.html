@@ -22,6 +22,7 @@
                         {% endif %}
 
                         {{ error('stale') }}
+                        {{ error('file') }}
                         {% if current %}
                         <h3>The post as it is now</h3>
                         <div class="viewWrapper">
@@ -49,7 +50,8 @@
                                 {% if post %}<input type="hidden" name="updated_at" value="{{ updated_at }}"/>{% endif %}
                                 <label for="title">Title:</label>
                                 {{ error('title') }}
-                                <input type="text" id="title" name="title" value="{{ values['title'] }}" maxlength="{{ title_max }}" size="50"/>
+                                <input type="text" id="title" name="title" value="{{ values['title'] }}" size="50"/>
+                                <span class="hint">At most {{ title_max }} characters.</span><br/>
                                 <label for="text">Text:</label>
                                 {{ error('text') }}
                                 <textarea id="text" name="text" rows="20" cols="70">

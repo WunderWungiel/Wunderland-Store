@@ -1,6 +1,6 @@
 # Web management, phase 4: news
 
-Status: done (steps 1–3 of section 7). Smoke test 844/844. Not done: applying `009_news.sql` to the production
+Status: done (steps 1–3 of section 7). Smoke test 852/852. Not done: applying `009_news.sql` to the production
 database before deploying, and a manual browser pass. Phase 4 of [management-plan.md](management-plan.md) (section 9). Builds on phase 2
 ([management-phase2.md](management-phase2.md): `editing.py`'s rollback-safe file writes, `admin_log`).
 
@@ -191,7 +191,13 @@ Where the code differs from sections 2–6:
 - A refused stale save shows the post as it is now above the admin's text, and the form then carries the current
   `updated_at`, so saving again replaces it on purpose.
 - `news_create` logs `title` and `file`; `news_delete` logs `id`, `title` and `file`.
-- `/news/<id>` of a deleted post is a 404, as before (not a redirect home).
+- `/news/<id>` of a deleted post is a 404, as before (not a redirect home). Saving the edit form of a post deleted
+  in the meantime is a 404 too, but it shows the admin's title and text in the form for a new post.
+- A new post is written to a temp file and hard-linked to its name, so a crash during the write leaves only a
+  `.tmp`. A crash between the link and the commit can still leave `<id>.md` without a row; `flask clean` doesn't
+  remove it, since files written by hand look the same.
+- A file that can't be put in place (the content directory refuses hard links) is a message on the form (400),
+  not a 500. The title field has no `maxlength`, which browsers count in UTF-16 units; the server checks it.
 - `db.count_news()` is new, for the dashboard row; the admin list's page size is `per_page`, without an excerpt.
 - Not handled: two rows sharing one file (only possible by hand) share their text too, so editing one changes the
   other's.

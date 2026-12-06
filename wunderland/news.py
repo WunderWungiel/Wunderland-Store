@@ -5,6 +5,7 @@ will later. A post is a `news` row plus a Markdown file under content/news/; eac
 changes both in one transaction (editing.file_transaction), so a failed commit puts the
 old file back, and writes its admin_log row in it.
 """
+import os
 
 from . import db, editing
 
@@ -16,7 +17,8 @@ MAX_SUFFIX = 100
 
 
 class NewsError(Exception):
-    """A refused action; nothing was changed. fields maps 'title', 'text', 'stale' or 'confirm' to a message."""
+    """A refused action; nothing was changed. fields maps 'title', 'text', 'stale', 'file' or 'confirm' to a
+    message."""
 
     def __init__(self, fields):
         super().__init__('; '.join(fields.values()))
@@ -72,54 +74,67 @@ def _writer(data):
 
 
 def create(title, text, admin_id):
-    """Save a new post as <id>.md (or <id>-2.md, ... if that name is taken); returns its ID."""
-    data = text.encode('utf-8')
-    with editing.file_transaction("a new news post") as (cursor, undo, after):
-        news_id = db.next_news_id(cursor)
-        for number in range(1, MAX_SUFFIX + 1):
-            name = f"{news_id}.md" if number == 1 else f"{news_id}-{number}.md"
-            # A row written by hand may name a file that isn't there; don't let the new post share it.
-            if db.news_file_in_use(cursor, name):
-                continue
-            try:
-                editing.install_file(DIRECTORY, name, _writer(data), 'text', undo, after)
-                break
-            except editing.FileError:
-                continue  # a file of that name exists already
-        else:
-            raise RuntimeError(f"no free file name for news post {news_id}")
-        db.insert_news(cursor, news_id, title, name)
-        db.log(cursor, admin_id, 'news_create', news_id=news_id, changes={'title': title, 'file': name})
+    """Save a new post as <id>.md (or <id>-2.md, ... if that name is taken); returns its ID.
+
+    Raises NewsError({'file': ...}) when the file can't be put in place (nothing is changed then).
+    """
+    try:
+        with editing.file_transaction("a new news post") as (cursor, undo, after):
+            news_id = db.next_news_id(cursor)
+            # Written beside the final name first, so a crash during the write leaves only a .tmp for flask clean.
+            temp, _ = editing.prepare_file(DIRECTORY, f"{news_id}.md", _writer(text.encode('utf-8')), undo, after)
+            for number in range(1, MAX_SUFFIX + 1):
+                name = f"{news_id}.md" if number == 1 else f"{news_id}-{number}.md"
+                # A row written by hand may name a file that isn't there; don't let the new post share it.
+                if db.news_file_in_use(cursor, name):
+                    continue
+                path = editing.content_path(DIRECTORY, name)
+                try:
+                    editing.link_file(temp, path, 'file', undo)
+                    break
+                except editing.FileError:
+                    if not os.path.lexists(path):
+                        raise  # the link itself failed, not the name
+            else:
+                raise RuntimeError(f"no free file name for news post {news_id}")
+            db.insert_news(cursor, news_id, title, name)
+            db.log(cursor, admin_id, 'news_create', news_id=news_id, changes={'title': title, 'file': name})
+    except editing.FileError as error:
+        raise NewsError({'file': str(error)}) from None
     return news_id
 
 
 def edit(news_id, title, text, updated_at, admin_id):
     """Save a post's title and text. updated_at is stamp() of the row the form was filled from.
 
-    Returns False when the post is gone; raises NewsError({'stale': ...}) when it changed since.
+    Returns False when the post is gone; raises NewsError({'stale': ...}) when it changed since, and
+    NewsError({'file': ...}) when the file can't be written (nothing is changed then).
     """
-    with editing.file_transaction(f"news {news_id}") as (cursor, undo, after):
-        row = db.get_news_row(news_id, cursor, lock=True)
-        if row is None:
-            return False
-        if stamp(row) != updated_at:
-            raise NewsError({'stale': "Someone changed this post since you opened it. Your text is below; "
-                                      "compare it with the current post and save again."})
-        changes = {}
-        if title != row['title']:
-            changes['title'] = [row['title'], title]
-        # A missing file reads as '', which no saved text is, so saving writes it again.
-        if text != source(row):
-            editing.install_file(DIRECTORY, row['file'], _writer(text.encode('utf-8')), 'text', undo, after,
-                                 replace=True)
-            changes['text'] = True
-        if not changes:
-            return True
-        if 'title' in changes:
-            db.update_news_title(cursor, news_id, title)
-        else:
-            db.touch_news(cursor, news_id)
-        db.log(cursor, admin_id, 'news_edit', news_id=news_id, changes=changes)
+    try:
+        with editing.file_transaction(f"news {news_id}") as (cursor, undo, after):
+            row = db.get_news_row(news_id, cursor, lock=True)
+            if row is None:
+                return False
+            if stamp(row) != updated_at:
+                raise NewsError({'stale': "Someone changed this post since you opened it. Your text is below; "
+                                          "compare it with the current post and save again."})
+            changes = {}
+            if title != row['title']:
+                changes['title'] = [row['title'], title]
+            # A missing file reads as '', which no saved text is, so saving writes it again.
+            if text != source(row):
+                editing.install_file(DIRECTORY, row['file'], _writer(text.encode('utf-8')), 'file', undo, after,
+                                     replace=True)
+                changes['text'] = True
+            if not changes:
+                return True
+            if 'title' in changes:
+                db.update_news_title(cursor, news_id, title)
+            else:
+                db.touch_news(cursor, news_id)
+            db.log(cursor, admin_id, 'news_edit', news_id=news_id, changes=changes)
+    except editing.FileError as error:
+        raise NewsError({'file': str(error)}) from None
     return True
 
 

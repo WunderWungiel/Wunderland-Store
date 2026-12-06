@@ -18,6 +18,7 @@ than the repo root's config.yaml.
 
 Exit status is 0 when every check passes and 1 otherwise.
 """
+import errno
 import hashlib
 import importlib
 import io
@@ -2222,6 +2223,34 @@ def _run_news_module_checks(run, ids, news, content):
         and read_bytes(f'{hand_id}.md') == b'written by hand'
         and read_bytes(f'{hand_id}-2.md') == b'Second post') or (second_id, hand_id, news_row(second_id)))
 
+    # Create writes beside the final name and links it in, so a crash mid-write leaves only a .tmp.
+    linked = []
+    real_link_file = editing.link_file
+
+    def record_link(source, destination, field, undo):
+        with open(source, 'rb') as file:
+            linked.append((os.path.basename(source), os.path.basename(destination), file.read()))
+        return real_link_file(source, destination, field, undo)
+
+    with mock.patch.object(editing, 'link_file', side_effect=record_link):
+        linked_id = news.create('Linked', 'Linked text', admin_id)
+    run.verify('news.create links a complete temp file into place', lambda: (
+        len(linked) == 1 and linked[0][0].startswith(f'.{linked_id}.md.') and linked[0][0].endswith('.tmp')
+        and linked[0][1:] == (f'{linked_id}.md', b'Linked text') and not tmp_files()
+        and read_bytes(f'{linked_id}.md') == b'Linked text') or (linked, tmp_files()))
+    news.delete(linked_id, admin_id)
+    files_before = sorted(os.listdir(path('')))
+    refused_id = next_news_id()
+    with mock.patch.object(editing.os, 'link', side_effect=PermissionError(errno.EPERM, 'Operation not permitted')):
+        try:
+            news.create('Refused', 'Refused text', admin_id)
+            refused = None
+        except news.NewsError as error:
+            refused = error.fields
+    run.verify('news.create refuses cleanly when the link fails', lambda: (
+        refused is not None and "Can't hard-link" in refused.get('file', '') and news_row(refused_id) is None
+        and sorted(os.listdir(path(''))) == files_before) or (refused, sorted(os.listdir(path('')))))
+
     # Edit: text and title.
     before = news_row(news_id)
     result = news.edit(news_id, 'Zażółć 2', 'New *text*\n', news.stamp(before), admin_id)
@@ -2370,8 +2399,9 @@ def _run_news_admin_checks(run, ids, news, content, existing_id):
         run.check(admin, 'GET', '/admin/', 200, contains=['/admin/news"', f'{posts} posts'])
         run.check(admin, 'GET', '/admin/news', 200, contains=['Write a post', 'Zażółć 2', 'on the site'])
         run.check(admin, 'GET', '/admin/news?page=9', 302)
-        run.check(admin, 'GET', '/admin/news/new', 200, contains=['name="title"', 'value="Preview"', 'value="Save"'],
-                  lacks='name="updated_at"')
+        run.check(admin, 'GET', '/admin/news/new', 200, contains=['name="title"', 'value="Preview"', 'value="Save"',
+                                                                  'At most 200 characters'],
+                  lacks=['name="updated_at"', 'maxlength'])
         run.check(admin, 'GET', '/admin/news/999999', 404)
         run.check(admin, 'POST', '/admin/news/999999/delete', 404, data=form(admin, confirm='1'))
 
@@ -2459,6 +2489,32 @@ def _run_news_admin_checks(run, ids, news, content, existing_id):
         run.verify('a failed save from the form puts the old file back', lambda: (
             news_row(new_id) == edited and read_bytes(f'{new_id}.md') == b'Edited text\n'
             and not [name for name in news_files() if name.endswith('.tmp')]) or news_files())
+
+        # The file can't be swapped in: a message on the form, the admin's text kept, nothing changed.
+        with mock.patch.object(editing.os, 'link', side_effect=PermissionError(errno.EPERM, 'Operation not permitted')):
+            run.check(admin, 'POST', f'/admin/news/{new_id}', 400, data=form(
+                admin, action='Save', title='Link refused', text='Link refused text', updated_at=news.stamp(edited)),
+                      contains=["Can&#39;t hard-link", 'Link refused text', f'value="{news.stamp(edited)}"'])
+            run.check(admin, 'POST', '/admin/news/new', 400, data=form(
+                admin, action='Save', title='Link refused', text='New refused text'),
+                      contains=["Can&#39;t hard-link", 'New refused text'])
+        run.verify('a refused link changes no post and leaves no file', lambda: (
+            news_row(new_id) == edited and read_bytes(f'{new_id}.md') == b'Edited text\n'
+            and db.count_news() == posts + 1
+            and not [name for name in news_files() if name.endswith('.tmp')]) or news_files())
+
+        # Deleted while being edited: the admin's text comes back in the form for a new post.
+        gone_id = news.create('Gone soon', 'Gone soon', ids['admin_id'])
+        gone_stamp = news.stamp(news_row(gone_id))
+        news.delete(gone_id, ids['admin_id'])
+        for stamp_sent in (gone_stamp, 'stale-version'):
+            run.check(admin, 'POST', f'/admin/news/{gone_id}', 404, data=form(
+                admin, action='Save', title='My title', text='My unsaved words', updated_at=stamp_sent),
+                      lacks='name="updated_at"',
+                      contains=['was deleted while you edited it', 'My unsaved words', 'value="My title"',
+                                'action="/admin/news/new"'])
+        run.verify('saving a deleted post creates nothing', lambda: (
+            news_row(gone_id) is None and db.count_news() == posts + 1) or db.count_news())
 
         # A missing file: listed, off the site, and saving writes it again.
         os.remove(path(f'{new_id}.md'))
