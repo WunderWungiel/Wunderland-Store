@@ -365,9 +365,20 @@ def _run_update_checks(run, ids, admin, client, content):
     finally:
         os.unlink(live_file)
     run.check(client, 'POST', edit, 302, location=f'/submissions/{submission_id}',
-              data={**fields, 'version': '2.0', 'send': 'Send for review'})
+              data={**fields, 'version': '2.0', 'description': 'Line one\nNew line', 'send': 'Send for review'})
     run.check(client, 'GET', '/submissions', 200, contains=f"Update to {item['title']}")
     run.check(admin, 'GET', '/admin/submissions', 200, contains=f'Update to #{content_id}')
+    review = f'/admin/submissions/{submission_id}'
+    run.check(admin, 'GET', review, 200,
+              contains=['Changes', 'Line two', 'New line', 'Update to', 'Edit item'],
+              lacks=['Prefix (icon and screenshot names)', 'Final path'])
+    run.check(admin, 'GET', f'{review}/preview', 200, contains=['Preview of an update', 'New line'],
+              lacks='Submit an update')
+    try:
+        db.update_content(content_id, {'version': '1.03(0)'})
+        run.check(admin, 'GET', review, 200, contains='Changed on the live item since submitted')
+    finally:
+        db.update_content(content_id, {'version': item['version']})
     run.check(client, 'POST', f'/submissions/{submission_id}/withdraw', 302, location='/submissions',
               data={'csrf_token': csrf_token(client)})
     run.verify('withdrawing an update keeps its live rows', lambda: (

@@ -2,6 +2,7 @@
 {% import "submit/_macros.html" as m with context %}
 
 {% set noindex = true %}
+{% set base = submission['base'] %}
 
 {% block title %}Review: {{ submission['title'] or 'Untitled draft' }} • Admin • Wunderland Store{% endblock %}
 
@@ -11,7 +12,15 @@
             <div id="views">
                 <div class="view">
                     <div class="contentItem">
+                        {% if base %}
+                        <h1>Update to {{ content['title'] if content else base['title'] }}{% if content %} (#{{ content['id'] }}){% endif %}</h1>
+                        {% if content %}
+                        <p class="actions"><a href="{{ url_for('store.item', content_id=content['id']) }}">View item</a> ·
+                        <a href="{{ url_for('admin.edit', content_id=content['id']) }}">Edit item</a></p>
+                        {% endif %}
+                        {% else %}
                         <h1>Review: {{ submission['title'] or 'Untitled draft' }}</h1>
+                        {% endif %}
                         <table class="details">
                             <tr><th>Status</th><td><b>{{ submission_status(submission['status']) }}</b>
                                 {% if content %}· <a href="{{ url_for('store.item', content_id=content['id']) }}">Item #{{ content['id'] }}</a>{% if not content['visible'] %} (hidden){% endif %}{% endif %}</td></tr>
@@ -28,6 +37,11 @@
                             <b>Blocking approval:</b>
                             <ul>{% for message in problems.values() %}<li>{{ message }}</li>{% endfor %}</ul>
                         </div>
+                        {% endif %}
+
+                        {% if base and submission['status'] != 'approved' %}
+                        <h3>Changes</h3>
+{% include "admin/_update_changes.html" %}
                         {% endif %}
 
                         <h3 id="metadata">1. Metadata</h3>
@@ -51,25 +65,30 @@
                         </table>
                         {% endif %}
 
-                        <h3 id="naming">2. Naming</h3>
-                        {% if editable %}
+                        {% if not base or (editable and submission['files']['addon']) %}
+                        <h3 id="naming">2. {{ 'Extra file name' if base else 'Naming' }}</h3>
+                        {% endif %}
+                        {% if editable and (not base or submission['files']['addon']) %}
                         <form action="{{ url_for('admin.naming', submission_id=submission['id']) }}" method="post" class="Form submitForm">
                             <fieldset>
                                 {{ csrf() }}
+                                {% if not base %}
                                 <label for="prefix">Prefix (icon and screenshot names):</label>
                                 {{ m.error('prefix') }}
                                 <input type="text" id="prefix" name="prefix" value="{{ naming['prefix'] }}" placeholder="{{ names['prefix'] }}" maxlength="64"/>
                                 <label for="file_name">Main file name:</label>
                                 {{ m.error('file_name') }}
                                 <input type="text" id="file_name" name="file_name" value="{{ naming['file_name'] }}" placeholder="{{ names['file_name'] or '' }}" maxlength="128"/>
+                                {% endif %}
                                 <label for="addon_file_name">Extra file name:</label>
                                 {{ m.error('addon_file_name') }}
                                 <input type="text" id="addon_file_name" name="addon_file_name" value="{{ naming['addon_file_name'] }}" placeholder="{{ names['addon_file_name'] or '' }}" maxlength="128"/>
-                                <span class="hint">Empty fields use the default shown in grey.</span>
+                                <span class="hint">{{ 'Leave blank to name the file automatically.' if base else 'Empty fields use the default shown in grey.' }}</span>
                                 <br/><input type="submit" class="Btn" value="Save names"/>
                             </fieldset>
                         </form>
                         {% endif %}
+                        {% if not base %}
                         <table class="details">
                             <tr><th>Slot</th><th>Final path</th></tr>
                             {% for slot in final_paths %}
@@ -78,6 +97,7 @@
                             <tr><td colspan="2">No files.</td></tr>
                             {% endfor %}
                         </table>
+                        {% endif %}
 
                         <h3 id="files">3. Files</h3>
                         {{ m.error('file') }}{{ m.error('addon_file') }}{{ m.error('icon') }}{{ m.error('screenshots') }}
@@ -161,7 +181,7 @@
                         <form action="{{ url_for('admin.approve', submission_id=submission['id']) }}" method="post" class="Form">
                             <fieldset>
                                 {{ csrf() }}
-                                <label class="forCheckbox"><input type="checkbox" name="hide" value="1"/> Approve hidden, to check the item page first</label>
+                                {% if not base %}<label class="forCheckbox"><input type="checkbox" name="hide" value="1"/> Approve hidden, to check the item page first</label>{% endif %}
                                 <input type="submit" class="Btn" value="Approve"/>
                             </fieldset>
                         </form>
@@ -179,7 +199,7 @@
                             {{ csrf() }}
                             <input type="submit" class="Btn" value="Reopen"/>
                         </form>
-                        {% elif submission['status'] == 'approved' and content and not content['visible'] %}
+                        {% elif not base and submission['status'] == 'approved' and content and not content['visible'] %}
                         <form action="{{ url_for('admin.show', submission_id=submission['id']) }}" method="post" class="inline">
                             {{ csrf() }}
                             <input type="submit" class="Btn" value="Show in the store"/>

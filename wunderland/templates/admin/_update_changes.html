@@ -1,0 +1,41 @@
+<table class="details">
+    {% for change in changes %}
+    <tr>
+        <th>{{ change['label'] }}</th>
+        <td>
+            {% if change['key'] == 'screenshots' %}
+                {{ change['old']|length }} → {{ change['rows']|length }}
+                {% if change['kept'] %} · Keeps {{ change['kept']|join(', ') }}{% endif %}
+                {% if change['removed'] %} · Removes {{ change['removed']|join(', ') }}{% endif %}
+                {% if change['added'] %} · Adds {{ change['added'] }} new{% endif %}
+                {% for row in change['rows'] %}
+                <a href="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}"><img src="{{ url_for('submit.file', submission_id=submission['id'], file_id=row['id']) }}" height="48" alt="{{ row['original_name'] }}"/></a>
+                {% endfor %}
+            {% elif change['key'] in ('file', 'addon', 'icon') %}
+                {{ change['old'] or '(none)' }}{% if change['size'] is not none %} ({{ change['size'] | naturalsize }}){% endif %}
+                →
+                {% if change['staged'] %}
+                    New upload {{ change['row']['original_name'] }} ({{ change['row']['size'] | naturalsize }}), saved as {{ change['name'] }}
+                {% else %}
+                    {{ change['name'] or '(removed)' }}
+                {% endif %}
+            {% elif change['lines'] %}
+                <pre>{% for sign, line in change['lines'] %}{{ sign }} {{ line }}{{ '\n' }}{% endfor %}</pre>
+            {% elif change['key'] == 'platforms' %}
+                {% for id in change['old'] %}{{ platform_names.get(id, id) }}{{ ', ' if not loop.last }}{% else %}All platforms{% endfor %} →
+                {% for id in change['new'] %}{{ platform_names.get(id, id) }}{{ ', ' if not loop.last }}{% else %}All platforms{% endfor %}
+            {% elif change['key'] == 'category_id' %}
+                {{ content['category']['name'] }} → {{ submission['category']['name'] if submission['category'] else '(empty)' }}
+            {% else %}
+                {{ change['old'] or '(empty)' }} → {{ change['new'] or '(empty)' }}
+            {% endif %}
+            {% if change.get('others') %}
+            <br/>Also used by {% for item in change['others'] %}<a href="{{ url_for('admin.edit', content_id=item['id']) }}">{{ item['title'] }}</a>{{ ', ' if not loop.last }}{% endfor %}
+            {% endif %}
+            {% if change['conflict'] %}<br/><span class="taken">Changed on the live item since submitted</span>{% endif %}
+        </td>
+    </tr>
+    {% else %}
+    <tr><td>{{ 'No changes to apply.' if content else 'The item no longer exists.' }}</td></tr>
+    {% endfor %}
+</table>

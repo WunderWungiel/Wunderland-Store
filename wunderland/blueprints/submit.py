@@ -271,6 +271,13 @@ def file(submission_id, file_id):
     row = next((row for row in rows if row['id'] == file_id), None)
     if row and row['live_name'] is not None and submission['content_id'] is None:
         abort(404)
+    if (row and row['live_name'] is not None and row['kind'] in uploads.ITEM_FILE_COLUMNS
+            and request.args.get('current') == '1' and is_admin()):
+        item = db.get_item(submission['content_id'], include_hidden=True)
+        name = item[uploads.ITEM_FILE_COLUMNS[row['kind']]] if item and not item['taken_down_at'] else None
+        if not name:
+            abort(404)
+        row = dict(row, live_name=name, original_name=name)
     path = uploads.submission_file_path(submission_id, row) if row else None
     if not path:
         abort(404)

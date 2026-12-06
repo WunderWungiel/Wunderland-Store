@@ -15,6 +15,7 @@ import secrets
 import shutil
 import struct
 import unicodedata
+from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from . import db
@@ -797,10 +798,10 @@ def final_paths(submission, cursor=None):
     return result
 
 
-def clean_names(form):
+def clean_names(form, fields=NAMING_FIELDS):
     """Read the naming form: (values, errors). Empty means "use the default"."""
     values, errors = {}, {}
-    for name, label in NAMING_FIELDS.items():
+    for name in fields:
         value = (form.get(name) or '').strip()
         if not value:
             values[name] = None
@@ -837,6 +838,101 @@ def name_warnings(submission):
             warnings.append(f"{NAMING_FIELDS[name_key]} {chosen[name_key]} has a different extension "
                             f"than the uploaded {row['original_name']}.")
     return warnings
+
+
+def update_file_plan(submission, item, cursor=None):
+    """Resolve the names and sources for one item update, without writing any files."""
+    from . import editing  # editing uses the upload validators
+
+    files = submission['files']
+    content_id = item['id']
+    plan = {}
+    for kind in ('file', 'addon', 'icon'):
+        column = ITEM_FILE_COLUMNS[kind]
+        old = editing.current_name(kind, item)
+        row = files[kind] if kind != 'icon' or has_icon(submission) else None
+        directory = SLOT_DIRECTORIES[kind]
+        others = db.rows_using(directory, old, exclude_id=content_id, cursor=cursor) if old else []
+        other_column = 'addon_file' if kind == 'file' else 'file'
+        shared = bool(others) or (kind in ('file', 'addon') and old is not None and item[other_column] == old)
+        requested = submission.get('addon_file_name') if kind == 'addon' and row else None
+        name = None
+        if row:
+            ext = extension(row['original_name'])
+            if requested:
+                name = requested
+            elif row['live_name'] is not None:
+                # Kept slots follow the current published filename.
+                name = old
+            elif not old or shared:
+                name = editing.default_name(kind, item, ext, cursor)
+            elif kind == 'icon' or extension(old) == ext:
+                name = old
+            else:
+                name = f"{os.path.splitext(old)[0]}.{ext}"
+        plan[kind] = {'old': old, 'name': name, 'row': row, 'others': others, 'shared': shared,
+                      'changed': name != old or bool(row and row['token'])}
+
+    prefix = item['screenshot_prefix']
+    count = item['screenshot_count']
+    current = [editing.screenshot_name(prefix, number) for number in range(1, count + 1)]
+    rows = files['screenshots']
+    changed = current != [row['live_name'] for row in rows]
+    others = db.rows_using('screenshots', prefix, exclude_id=content_id, cursor=cursor) if changed and prefix else []
+    target_prefix = editing.default_screenshot_prefix(item, cursor) if rows and (not count or others) else prefix
+    plan['screenshots'] = {'old': current, 'prefix': target_prefix, 'rows': rows, 'others': others,
+                           'changed': changed}
+    return plan
+
+
+def _line_changes(old, new):
+    before, after = (old or '').splitlines(), (new or '').splitlines()
+    lines = []
+    for tag, start, end, new_start, new_end in SequenceMatcher(None, before, after).get_opcodes():
+        if tag == 'equal':
+            continue
+        lines.extend(('-', line) for line in before[start:end])
+        lines.extend(('+', line) for line in after[new_start:new_end])
+    return lines
+
+
+def update_changes(submission, item, plan=None):
+    """Compare the proposal to the current item, flagging differences from its snapshot."""
+    if item is None:
+        return []
+    current = snapshot_item(item)
+    base = submission['base']
+    changes = []
+    for name in (*db.CONTENT_EDIT_COLUMNS, 'platforms'):
+        old, new = current[name], submission[name]
+        if name == 'platforms':
+            new = sorted(new)
+        if (old or None) != (new or None):
+            changes.append({'key': name, 'label': METADATA_FIELDS[name][0], 'old': old, 'new': new,
+                            'conflict': (old or None) != (base[name] or None),
+                            'lines': _line_changes(old, new) if name in ('description', 'addon_text') else []})
+
+    plan = plan if plan is not None else update_file_plan(submission, item)
+    for kind, label in (('file', 'Main file'), ('addon', 'Extra file'), ('icon', 'Icon')):
+        slot = plan[kind]
+        if not slot['changed']:
+            continue
+        old = slot['old']
+        row = slot['row']
+        changes.append(dict(slot, key=kind, label=label, size=current['sizes'][kind].get(old),
+                            staged=bool(row and row['token']),
+                            conflict=current[ITEM_FILE_COLUMNS[kind]] != base[ITEM_FILE_COLUMNS[kind]]
+                            or current['sizes'][kind] != base['sizes'][kind]))
+    shots = plan['screenshots']
+    if shots['changed']:
+        old_numbers = {name: index for index, name in enumerate(shots['old'], 1)}
+        kept = [old_numbers[row['live_name']] for row in shots['rows'] if row['live_name'] in old_numbers]
+        removed = [number for number in old_numbers.values() if number not in kept]
+        changes.append(dict(shots, key='screenshots', label='Screenshots', kept=kept, removed=removed,
+                            added=sum(row['token'] is not None for row in shots['rows']),
+                            conflict=current['screenshot_prefix'] != base['screenshot_prefix']
+                            or current['sizes']['screenshot'] != base['sizes']['screenshot']))
+    return changes
 
 
 # Approval

@@ -110,8 +110,10 @@ def render_review(submission, errors=None, status=200):
         warning = uploads.version_warning(submission['version'])
         if warning:
             warnings.append(warning)
-    warnings += uploads.name_warnings(submission)
-    content = db.get_item(submission['content_id'], include_hidden=True) if submission['content_id'] else None
+    update = submission['base'] is not None
+    if not update:
+        warnings += uploads.name_warnings(submission)
+    content = db.get_item(submission['content_id'], include_hidden=True)
     return render_template(
         "admin/review.html",
         submission=submission,
@@ -119,8 +121,9 @@ def render_review(submission, errors=None, status=200):
         errors=errors or {},
         values=metadata_values(submission),
         naming=naming_values(submission),
-        names=uploads.names(submission),
-        final_paths=uploads.final_paths(submission),
+        names=uploads.names(submission) if not update else {},
+        final_paths=uploads.final_paths(submission) if not update else [],
+        changes=uploads.update_changes(submission, content) if update and submission['status'] != 'approved' else [],
         problems=uploads.approval_problems(submission) if submission['status'] == 'pending' else {},
         review_warnings=warnings,
         content=content,
@@ -197,7 +200,11 @@ def naming(submission_id):
     submission, refused = editable_submission(submission_id)
     if refused:
         return refused
-    values, errors = uploads.clean_names(request.form)
+    update = submission['base'] is not None
+    if update and not submission['files']['addon']:
+        return back(submission_id, 'naming')
+    fields = ('addon_file_name',) if update else uploads.NAMING_FIELDS
+    values, errors = uploads.clean_names(request.form, fields)
     if errors:
         flash("The names weren't saved; see below.", "danger")
         return render_review(submission, errors, 400)
@@ -293,8 +300,8 @@ def reopen(submission_id):
     return back(submission_id)
 
 
-def preview_item(submission):
-    """The submission as item.html would show it once published, with its staged files.
+def preview_item(submission, content=None):
+    """The item page as it would look after approval, with the proposal's files.
 
     Returns None without a category, which the page needs.
     """
@@ -303,11 +310,16 @@ def preview_item(submission):
     submission_id = submission['id']
     files = submission['files']
 
-    def staged_url(row):
-        return url_for('submit.file', submission_id=submission_id, file_id=row['id']) if row else None
+    def file_url(row, kind=None):
+        if not row:
+            return None
+        current = plan[kind]['name'] if plan and kind and not plan[kind]['changed'] else None
+        return url_for('submit.file', submission_id=submission_id, file_id=row['id'],
+                       current=1 if current and current != row['live_name'] else None)
 
-    if uploads.has_icon(submission):
-        icon_url = staged_url(files['icon'])
+    plan = uploads.update_file_plan(submission, content) if content else None
+    if uploads.has_icon(submission) and (not plan or plan['icon']['name']):
+        icon_url = file_url(files['icon'], 'icon')
     elif uploads.shows_icons(submission):
         icon_url = url_for('content', filename='icons/Store.png')  # what approval falls back to
     else:
@@ -315,6 +327,11 @@ def preview_item(submission):
     names = platform_names()
     item = {name: submission[name] for name in (
         'title', 'description', 'publisher', 'version', 'latest_url', 'addon_text', 'category', 'content_type')}
+    file_name = plan['file']['name'] if plan else uploads.names(submission)['file_name']
+    if plan and plan['file']['old'] == file_name and not plan['file']['changed']:
+        size = uploads.snapshot_item(content)['sizes']['file'].get(file_name)
+    else:
+        size = files['file']['size'] if files['file'] else None
     item.update(
         id=f"preview-{submission_id}",
         visible=True,
@@ -322,16 +339,17 @@ def preview_item(submission):
         meta_description='',
         platforms=[{'id': platform_id, 'name': names.get(platform_id, platform_id)}
                    for platform_id in submission['platforms']],
-        file=uploads.names(submission)['file_name'],
-        size=files['file']['size'] if files['file'] else None,
-        file_url=staged_url(files['file']),
-        addon_url=staged_url(files['addon']),
+        file=file_name,
+        size=size,
+        file_url=file_url(files['file'], 'file') if file_name else None,
+        addon_url=file_url(files['addon'], 'addon') if not plan or plan['addon']['name'] else None,
         icon_url=icon_url,
         screenshots=[row['original_name'] for row in files['screenshots']],
-        screenshot_urls=[staged_url(row) for row in files['screenshots']],
+        screenshot_urls=[file_url(row) for row in files['screenshots']],
         page_url=url_for('.preview', submission_id=submission_id),
         images_url=url_for('.preview_images', submission_id=submission_id),
         rate_url=None,
+        update_preview=content is not None,
     )
     return item
 
@@ -345,7 +363,13 @@ def preview_or_back(submission_id):
             return None, redirect(url_for('store.item', content_id=submission['content_id']))
         flash("This submission was published and its item deleted, so there's nothing to preview.", "danger")
         return None, back(submission_id)
-    item = preview_item(submission)
+    content = None
+    if submission['base'] is not None:
+        content = db.get_item(submission['content_id'], include_hidden=True)
+        if not content:
+            flash("The item no longer exists.", "danger")
+            return None, back(submission_id)
+    item = preview_item(submission, content)
     if not item:
         flash("Pick a category first: the preview needs it.", "danger")
         return None, back(submission_id)
