@@ -63,9 +63,9 @@ Expose the reviews collection through `links.reviews` on item detail. Keep repor
 
 **Files** — `wunderland/blueprints/api.py`, `wunderland/api_format.py`, `docs/api.md`, and `tests/smoke_test.py`.
 
-- [ ] Add API smoke cases for every operation in the contract. Include omitted versus null `review_text`, stars-only and written submissions, UTF-8 round trips, empty input, 2,000 and 2,001 characters, non-string types, invalid Unicode, visibility, authorization, privacy, and pagination. Exercise `X-HTTP-Method-Override`, a web-written review edited by an old API client, and an API-written review edited on the web.
-- [ ] Add `api.content_reviews(content_id)` using `get_visible_item`, `db.get_public_reviews`, `fetch_page`, and `page_envelope`. Add `api_format.public_review(row, item)` and `api_format.own_review(row)`. Update the rating detail and personal history serializers without changing the types or meanings of existing keys. Use the existing item link serialization and preserve the current response caching rules for bearer tokens.
-- [ ] Update `docs/api.md` with request and response examples for star-only updates, posting text, clearing text, and listing reviews. Document which fields are public and what the hidden flag means. Run the full smoke suite, including existing JSON and legacy client assertions.
+- [x] Add API smoke cases for every operation in the contract. Include omitted versus null `review_text`, stars-only and written submissions, UTF-8 round trips, empty input, 2,000 and 2,001 characters, non-string types, invalid Unicode, visibility, authorization, privacy, and pagination. Exercise `X-HTTP-Method-Override`, a web-written review edited by an old API client, and an API-written review edited on the web.
+- [x] Add `api.content_reviews(content_id)` using `get_visible_item`, `db.get_public_reviews`, `fetch_page`, and `page_envelope`. Add `api_format.public_review(row, item)` and `api_format.own_review(row)`. Update the rating detail and personal history serializers without changing the types or meanings of existing keys. Use the existing item link serialization and preserve the current response caching rules for bearer tokens.
+- [x] Update `docs/api.md` with request and response examples for star-only updates, posting text, clearing text, and listing reviews. Document which fields are public and what the hidden flag means. Run the full smoke suite, including existing JSON and legacy client assertions.
 
 ## Task 4 — Moderate reviews and prepare deployment
 
