@@ -19,6 +19,7 @@
                     <table class="contentList" cellspacing="0" width="100%">
                         {% for entry in ratings %}
                         <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="thumbnail noIcon"></td>
                             <td class="contentType">
                                 <h2 class="title">
                                     <a href="{{ url_for('store.item', content_id=entry['item']['id']) }}">{{ entry['item']['title'] }}</a>

@@ -192,7 +192,12 @@ tr.newsRow {
     margin: 10px 5px;
 }
 
-/* Written reviews, on the item page and the reviews list */
+/* Written reviews, on the item page and the reviews list. The list sits outside a .contentItem,
+   so it needs that box's 5px horizontal inset itself. */
+.reviewList {
+    padding: 0 5px;
+}
+
 .writtenReview {
     margin: 8px 0;
     padding-top: 8px;
