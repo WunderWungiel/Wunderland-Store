@@ -17,6 +17,8 @@
                             <tr><th>Updated</th><td>{{ item['updated_at'].strftime('%Y-%m-%d %H:%M') }} (added {{ item['created_at'].strftime('%Y-%m-%d') }})</td></tr>
                             <tr><th>Submissions</th><td>
                                 {% for submission in submissions %}<a href="{{ url_for('admin.review', submission_id=submission['id']) }}">#{{ submission['id'] }}</a> by {{ submission['username'] or 'a deleted user' }}, {{ submission['created_at'].strftime('%Y-%m-%d') }}{{ '; ' if not loop.last }}{% else %}None: added before submissions existed{% endfor %}</td></tr>
+                            <tr><th>Reviews</th><td><a href="{{ url_for('admin.content_reviews', content_id=item['id']) }}">Moderate written reviews</a>
+                                <span class="hint">Hide or restore the text; each rating's stars still count.</span></td></tr>
                         </table>
                         {% if version_warning %}<div class="alert alert-warning">{{ version_warning }}</div>{% endif %}
 

@@ -611,6 +611,68 @@ def get_public_reviews(content_id, offset, limit):
     return rows, total
 
 
+def get_admin_reviews(content_id, offset, limit):
+    """A page of an item's written reviews, hidden ones too, newest text edit first, and their total.
+
+    Returns ([{'id', 'username', 'rating', 'text', 'updated_at', 'hidden'}], total). Unlike the
+    public collection, a hidden item's reviews are listed too: its edit page is where they're moderated.
+    """
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT ratings.id, users.username, ratings.rating, ratings.review_text AS text,
+                   ratings.review_updated_at AS updated_at, ratings.review_hidden AS hidden,
+                   COUNT(*) OVER() AS total
+            FROM ratings JOIN users ON users.id = ratings.user_id
+            WHERE ratings.content_id = %s AND ratings.review_text IS NOT NULL
+            ORDER BY ratings.review_updated_at DESC, ratings.id DESC
+            LIMIT %s OFFSET %s
+        """, (content_id, limit, offset))
+        rows = cursor.fetchall()
+    if not rows:
+        return [], 0
+    total = rows[0].pop('total')
+    return rows, total
+
+
+def get_admin_review(content_id, review_id):
+    """One of an item's written reviews, hidden or not, or None."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT ratings.id, users.username, ratings.rating, ratings.review_text AS text,
+                   ratings.review_updated_at AS updated_at, ratings.review_hidden AS hidden
+            FROM ratings JOIN users ON users.id = ratings.user_id
+            WHERE ratings.content_id = %s AND ratings.id = %s AND ratings.review_text IS NOT NULL
+        """, (content_id, review_id))
+        return cursor.fetchone()
+
+
+def moderate_review(content_id, review_id, hidden, viewed_at, user_id):
+    """Hide or restore one written review whose form saw the current text.
+
+    viewed_at is the text edit date the form carried. Returns 'changed', 'unchanged',
+    'stale' when the text changed since, or None when the item has no such written review.
+    The moderation flag changes; the stars and the text edit date stay as they are.
+    """
+    with pool.connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                SELECT review_text, review_updated_at, review_hidden
+                FROM ratings WHERE id = %s AND content_id = %s
+                FOR UPDATE
+            """, (review_id, content_id))
+            row = cursor.fetchone()
+            if not row or row['review_text'] is None:
+                return None
+            if viewed_at is None or row['review_updated_at'] != viewed_at:
+                return 'stale'
+            if row['review_hidden'] == hidden:
+                return 'unchanged'
+            cursor.execute("UPDATE ratings SET review_hidden = %s WHERE id = %s", (hidden, review_id))
+            log(cursor, user_id, 'hide' if hidden else 'restore', content_id=content_id,
+                changes={'review': review_id})
+            return 'changed'
+
+
 def increment_counter(content_id):
 
     with pool.connection() as connection:

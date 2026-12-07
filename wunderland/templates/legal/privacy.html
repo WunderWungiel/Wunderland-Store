@@ -19,15 +19,18 @@
                             <h3>Your account</h3>
                             <p>When you register we keep your username, your e-mail address and your password, stored so that nobody can read it, us included. We use your e-mail address to confirm your account, to send you a link to reset your password when you ask for one and, if you upload something, to tell you what happened to it. No newsletters.</p>
                             <p>We keep track of where you're logged in, so you stay logged in. For phone apps that includes the device name and when it was last used, so you can see your logins and end them.</p>
-                            <p>Your ratings are stored with your account. Other people see only each item's average.</p>
+                            <p>Your ratings are stored with your account. A rating on its own is shown only as part of the item's average. A written review is public: your username, your stars, the text and the date of its last edit appear on the item page, in the review list and in the API. Don't write anything you don't want public.</p>
+
+                            <h3>Reviews, reports and moderation</h3>
+                            <p>Anyone can write a review on an item, and anyone can report one with the "Report this review" link, which starts an e-mail naming the item and the review. A person reads every report. If we hide a review's text, it comes off the public pages and the API, its stars still count, and you still see your own text marked as hidden when you open its editor. We can also restore it. We log who hid or restored a review and when, with the review's ID but not a copy of its text.</p>
 
                             <h3>Uploads</h3>
                             <p>When you upload something we keep the files, the details you enter, any note to the reviewers and the review's outcome, linked to your account. A published item shows the publisher you entered, not your username. Admins' changes to items are logged with the admin's account.</p>
 
                             <h3>Why we may use your data</h3>
                             <ul>
-                                <li>Your account, uploads and ratings: to provide what you signed up for, under our agreement with you (the <a href="{{ url_for('store.terms') }}">terms of use</a>).</li>
-                                <li>Server logs and login records: our legitimate interest in keeping the store secure and working.</li>
+                                <li>Your account, uploads, ratings and reviews: to provide what you signed up for, under our agreement with you (the <a href="{{ url_for('store.terms') }}">terms of use</a>).</li>
+                                <li>Server logs, login records and the moderation history: our legitimate interest in keeping the store secure, working and within the law.</li>
                                 <li>Records of takedowns and other removals: our legitimate interest in handling legal claims, and our legal obligations.</li>
                             </ul>
 

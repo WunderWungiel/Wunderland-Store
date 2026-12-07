@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% block title %}Reviews of {{ item['title'] }} • Admin • Wunderland Store{% endblock %}
+
+{% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>{% endmacro %}
+
+{% macro review_card(review) %}
+<div class="writtenReview" id="review-{{ review['id'] }}">
+    <p class="reviewMeta">
+        <b>{{ review['username'] }}</b> · #{{ review['id'] }} · {{ review['rating'] }} star{% if review['rating'] != 1 %}s{% endif %}
+        · edited {{ review['updated_at'].strftime('%Y-%m-%d %H:%M') }}
+        · {% if review['hidden'] %}<b>Hidden</b>{% else %}visible{% endif %}
+    </p>
+    <div class="reviewText">{{ review['text']|nl2br }}</div>
+    <form action="{{ url_for('admin.moderate_review', content_id=item['id'], review_id=review['id']) }}" method="post" class="inline">
+        {{ csrf() }}
+        <input type="hidden" name="review_updated_at" value="{{ review['updated_at'].isoformat() }}"/>
+        {% if review['hidden'] %}
+        <input type="hidden" name="action" value="restore"/>
+        <input type="submit" class="Btn" value="Restore"/>
+        <span class="hint">Back on the item page and in the API.</span>
+        {% else %}
+        <input type="hidden" name="action" value="hide"/>
+        <input type="submit" class="Btn" value="Hide"/>
+        <span class="hint">Off the item page and the API; the stars still count.</span>
+        {% endif %}
+    </form>
+</div>
+{% endmacro %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem listHeader">
+                        <h1>Reviews of <a href="{{ url_for('admin.edit', content_id=item['id']) }}">{{ item['title'] }}</a></h1>
+                        <p><a href="{{ url_for('admin.edit', content_id=item['id']) }}" class="linkButton">Back to the item</a></p>
+                        <form action="{{ url_for('admin.content_reviews', content_id=item['id']) }}" method="get" class="inline">
+                            <label for="review">Find a review by ID:</label>
+                            <input type="number" id="review" name="review" min="1" value="{{ lookup_id or '' }}"/>
+                            <input type="submit" class="Btn" value="Find"/>
+                            <span class="hint">A report names the review ID and the item ID.</span>
+                        </form>
+                        {% if lookup_id and not selected %}
+                        <div class="alert alert-warning">No review #{{ lookup_id }} on this item, or it was deleted.</div>
+                        {% endif %}
+                    </div>
+
+                    {% if selected %}
+                    <h2>Review #{{ selected['id'] }}</h2>
+                    <div class="contentItem">{{ review_card(selected) }}</div>
+                    {% endif %}
+
+                    <div class="reviewList">
+                        {% for review in reviews %}
+                        {{ review_card(review) }}
+                        {% else %}
+                        <p class="emptyTitle">No written reviews.</p>
+                        {% endfor %}
+                    </div>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('admin.content_reviews', content_id=item['id'], page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('admin.content_reviews', content_id=item['id'], page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    {% include "admin/_history.html" %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('admin.content_list') }}">Content</a> |
+                        <a href="{{ url_for('admin.dashboard') }}">Admin</a> |
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

@@ -1,5 +1,6 @@
 """The admin area: review submissions, fix them, approve or reject them; edit published content and news."""
 import os
+from datetime import datetime
 
 from flask import Blueprint, abort, flash, g, redirect, render_template, request, url_for
 from psycopg.errors import UniqueViolation
@@ -107,9 +108,14 @@ def describe_changes(action, changes):
 
 def history(content_id=None, submission_id=None, news_id=None):
     """The newest admin log rows for the History section, with a label and change lines each."""
-    return [dict(row, label=ACTION_LABELS.get(row['action'], row['action']),
-                 lines=describe_changes(row['action'], row['changes']))
-            for row in db.get_log(content_id=content_id, submission_id=submission_id, news_id=news_id)]
+    rows = []
+    for row in db.get_log(content_id=content_id, submission_id=submission_id, news_id=news_id):
+        changes = row['changes'] or {}
+        label = ACTION_LABELS.get(row['action'], row['action'])
+        if 'review' in changes:
+            label = "Review hidden" if row['action'] == 'hide' else "Review restored"
+        rows.append(dict(row, label=label, lines=describe_changes(row['action'], changes)))
+    return rows
 
 
 def render_review(submission, errors=None, status=200):
@@ -689,6 +695,64 @@ def takedown(content_id):
     flash_messages([], warnings)
     flash(message, "success")
     return back_to_content(content_id, 'takedown')
+
+
+# Written reviews (docs/api.md): hide or restore the text; the stars always stay.
+
+def render_reviews(item, status=200, selected=None, lookup_id=None):
+    """The moderation page of an item's written reviews, hidden ones included."""
+    reviews, pages, out_of_range = helpers.paginate(
+        lambda offset, limit: db.get_admin_reviews(item['id'], offset, limit))
+    if out_of_range:
+        return out_of_range
+    return render_template(
+        "admin/reviews.html",
+        item=item,
+        reviews=reviews,
+        pages=pages,
+        selected=selected,
+        lookup_id=lookup_id,
+        history=history(content_id=item['id']),
+    ), status
+
+
+@admin.route("/content/<int:content_id>/reviews")
+@admin_required
+def content_reviews(content_id):
+    """An item's written reviews, hidden ones too, for hiding and restoring their text."""
+    item = get_content_or_404(content_id)
+    lookup_id = request.args.get('review', type=int)
+    selected = db.get_admin_review(content_id, lookup_id) if lookup_id else None
+    return render_reviews(item, selected=selected, lookup_id=lookup_id)
+
+
+@admin.route("/content/<int:content_id>/reviews/<int:review_id>/moderate", methods=['POST'])
+@admin_required
+def moderate_review(content_id, review_id):
+    """Hide a written review's text or restore it; its stars keep counting either way."""
+    item = get_content_or_404(content_id)
+    action = request.form.get('action')
+    if action not in ('hide', 'restore'):
+        abort(400)
+    try:
+        viewed_at = datetime.fromisoformat(request.form.get('review_updated_at', ''))
+    except (TypeError, ValueError):
+        viewed_at = None  # an old or hand-made form has no text date to match
+    result = db.moderate_review(content_id, review_id, action == 'hide', viewed_at, g.user['id'])
+    if result is None:
+        abort(404)
+    if result == 'stale':
+        flash("This review changed while you had the form open; nothing was changed. Its current text is below.",
+              "danger")
+        return render_reviews(item, status=409, selected=db.get_admin_review(content_id, review_id),
+                              lookup_id=review_id)
+    if result == 'unchanged':
+        flash(f"It was already {'hidden' if action == 'hide' else 'visible'}.", "info")
+    elif action == 'hide':
+        flash("Review hidden: its text is off the site, its stars still count.", "success")
+    else:
+        flash("Review restored.", "success")
+    return redirect(url_for('.content_reviews', content_id=content_id))
 
 
 # News (docs/management-phase4.md)

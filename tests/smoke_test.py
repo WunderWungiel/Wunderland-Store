@@ -2668,6 +2668,167 @@ def run_api_review_checks(run, ids):
         run.check(client, 'DELETE', '/api/v1/auth/token', 200, api=True, request_headers=auth)
 
 
+def run_admin_review_checks(run, ids):
+    """Moderating written reviews: the admin list, hide and restore, stale forms and the audit trail."""
+    content_id, hidden_id, user_id = ids['content_id'], ids['hidden_id'], ids['user_id']
+    reviews_path = f'/admin/content/{content_id}/reviews'
+    moderate_prefix = f'{reviews_path}/'
+    admin, user, other, anonymous = (app.test_client() for _ in range(4))
+    login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+    login(run, user, USER_EMAIL, USER_PASSWORD)
+    login(run, other, OTHER_EMAIL, USER_PASSWORD)
+    anonymous.get('/login')
+
+    def content_log_count():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            return execute(cursor, "SELECT COUNT(*) AS n FROM admin_log WHERE content_id = %s",
+                           (content_id,))['n']
+
+    def set_review_time(review_id, timestamp):
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_updated_at = %s WHERE id = %s", (timestamp, review_id))
+
+    extra = []
+    run.check(admin, 'GET', f'/admin/content/{hidden_id}/reviews', 200, contains='No written reviews')
+    run.check(admin, 'GET', '/admin/content/999999/reviews', 404)
+
+    db.rate(4, content_id, user_id, review_text='Review to moderate\nsecond line')
+    review = review_row(content_id, user_id)
+    review_id = review['id']
+    aggregate = db.get_rating_distribution(content_id)
+
+    # Only admins may open the list or moderate, and a moderation needs its CSRF token.
+    run.check(anonymous, 'GET', reviews_path, 302, location='/login')
+    run.check(other, 'GET', reviews_path, 404)
+    run.check(other, 'POST', f'{moderate_prefix}{review_id}/moderate', 404,
+              data={'action': 'hide', 'csrf_token': csrf_token(other)})
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302, data={'action': 'hide'})
+    run.verify('a moderation without a CSRF token changes nothing',
+               lambda: review_row(content_id, user_id) == review or review_row(content_id, user_id))
+
+    # The item editor links here; the list shows the author, stars, text and the form's timestamp.
+    run.check(admin, 'GET', f'/admin/content/{content_id}', 200, contains=reviews_path)
+    page = run.check(admin, 'GET', reviews_path, 200, contains=[
+        'Review to moderate<br/>second line', 'smokeuser1', '4 stars', 'name="review"', 'Hide'])
+    match = re.search(rb'name="review_updated_at" value="([^"]+)"', page.get_data()) if page is not None else None
+    timestamp = match[1].decode() if match else review['review_updated_at'].isoformat()
+
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
+              data={'action': 'hide', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
+    hidden = review_row(content_id, user_id)
+    run.verify('hiding keeps the stars, the text and its edit date', lambda: (
+        hidden['review_hidden'] is True and hidden['rating'] == 4
+        and hidden['review_text'] == 'Review to moderate\nsecond line'
+        and hidden['review_updated_at'] == review['review_updated_at']) or hidden)
+    run.verify('moderation leaves the aggregate alone', lambda: (
+        db.get_rating_distribution(content_id) == aggregate) or db.get_rating_distribution(content_id))
+
+    # Hidden text is gone from the public pages and the API, but the owner still reads it.
+    run.check(admin, 'GET', reviews_path, 200, contains=['Review to moderate', 'Hidden', 'Restore'])
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews', 200, lacks='Review to moderate')
+    run.check(anonymous, 'GET', f'/item/{content_id}', 200, lacks='Review to moderate')
+    with app.test_client() as api:
+        run.check(api, 'GET', f'/api/v1/content/{content_id}/reviews', 200, api=True,
+                  contains='"total":0', lacks='Review to moderate')
+    run.check(user, 'GET', f'/content/{content_id}/rate', 200, contains='Review to moderate')
+    run.check(user, 'GET', '/profile/ratings', 200, contains=['Review to moderate', 'Hidden by a moderator'])
+
+    # The audit row names the review and the action, never a copy of its text.
+    log_rows = db.get_log(content_id=content_id, limit=1)
+    hide_log = log_rows[0] if log_rows else None
+    run.verify('the audit row names the review and the action without its text', lambda: (
+        hide_log is not None and hide_log['action'] == 'hide'
+        and hide_log['changes'] == {'review': review_id}
+        and 'Review to moderate' not in json.dumps(hide_log['changes'])) or hide_log)
+    run.check(admin, 'GET', f'/admin/content/{content_id}', 200,
+              contains=['Review hidden', f'Review: {review_id}'], lacks='Review to moderate')
+
+    # Hiding an already hidden review succeeds without a second audit row.
+    log_count = content_log_count()
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
+              data={'action': 'hide', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
+    run.verify('hiding an already hidden review adds no audit row',
+               lambda: content_log_count() == log_count or content_log_count())
+
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
+              data={'action': 'restore', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
+    restored = review_row(content_id, user_id)
+    run.verify('restoring shows the text again and keeps its edit date', lambda: (
+        restored['review_hidden'] is False
+        and restored['review_updated_at'] == review['review_updated_at']) or restored)
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews', 200, contains='Review to moderate')
+    run.verify('restoring writes its own audit row', lambda: (
+        bool(db.get_log(content_id=content_id, limit=1))
+        and db.get_log(content_id=content_id, limit=1)[0]['action'] == 'restore')
+        or db.get_log(content_id=content_id, limit=1))
+
+    # A form opened before the author edited the text is refused, and the page shows the current text.
+    stale_timestamp = restored['review_updated_at'].isoformat()
+    db.rate(4, content_id, user_id, review_text='Edited after the form')
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 409,
+              data={'action': 'hide', 'review_updated_at': stale_timestamp, 'csrf_token': csrf_token(admin)},
+              contains=['changed while you had the form open', 'Edited after the form'])
+    run.verify('a stale form changes nothing', lambda: (
+        review_row(content_id, user_id)['review_hidden'] is False
+        and review_row(content_id, user_id)['review_text'] == 'Edited after the form')
+        or review_row(content_id, user_id))
+
+    # An unknown action is a bad form, and an unknown or mismatched review is not found.
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 400,
+              data={'action': 'publish', 'review_updated_at': stale_timestamp,
+                    'csrf_token': csrf_token(admin)})
+    run.check(admin, 'POST', f'{moderate_prefix}999999999/moderate', 404,
+              data={'action': 'hide', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
+    run.check(admin, 'POST', f'/admin/content/{hidden_id}/reviews/{review_id}/moderate', 404,
+              data={'action': 'hide', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
+
+    # Editing, clearing and re-adding text while hidden leaves the hold in place.
+    current = review_row(content_id, user_id)
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
+              data={'action': 'hide', 'review_updated_at': current['review_updated_at'].isoformat(),
+                    'csrf_token': csrf_token(admin)})
+    db.rate(4, content_id, user_id, review_text='Edited while hidden')
+    db.rate(4, content_id, user_id, review_text=None)
+    db.rate(4, content_id, user_id, review_text='Back after clearing')
+    entry = db.get_rating_entry(content_id, user_id)
+    run.verify('editing, clearing and re-adding text leaves the hold in place', lambda: (
+        entry['review_hidden'] is True and entry['review_text'] == 'Back after clearing') or entry)
+    run.verify('the aggregate is the same while a review is hidden', lambda: (
+        db.get_rating_distribution(content_id) == aggregate) or db.get_rating_distribution(content_id))
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews', 200, lacks='Back after clearing')
+    run.check(user, 'GET', f'/content/{content_id}/rate', 200, contains='Back after clearing')
+    run.check(user, 'GET', '/profile/ratings', 200, contains=['Back after clearing', 'Hidden by a moderator'])
+
+    run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
+              data={'action': 'restore', 'review_updated_at': entry['review_updated_at'].isoformat(),
+                    'csrf_token': csrf_token(admin)})
+
+    # The review ID in a report finds the same review in the admin view.
+    item_page = run.check(anonymous, 'GET', f'/item/{content_id}', 200, contains='Back after clearing')
+    run.verify('the review ID in a report finds the same review in the admin view', lambda: (
+        f'review%20{review_id}%20of%20item%20{content_id}'.encode() in item_page.get_data())
+        or item_page.get_data()[-500:])
+    run.check(admin, 'GET', f'{reviews_path}?review={review_id}', 200,
+              contains=[f'Review #{review_id}', 'Back after clearing', 'smokeuser1'])
+    run.check(admin, 'GET', f'{reviews_path}?review=999999999', 200, contains='No review #999999999')
+
+    # Pagination: the newest text edit first, and the oldest review on the second page.
+    for number in range(10):
+        rater = new_rater(f'smokeadminreview{number}')
+        extra.append(rater)
+        db.rate(3, content_id, rater, review_text=f'Paged review {number}')
+        set_review_time(review_row(content_id, rater)['id'], f'2026-01-01T00:00:{number:02d}Z')
+    run.check(admin, 'GET', f'{reviews_path}?page=1', 200, contains='Paged review 9', lacks='Paged review 0')
+    run.check(admin, 'GET', f'{reviews_path}?page=2', 200, contains='Paged review 0', lacks='Paged review 9')
+    run.check(admin, 'GET', f'{reviews_path}?page=99', 302)
+
+    db.unrate(content_id, user_id)
+    for rater in extra:
+        db.unrate(content_id, rater)
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "DELETE FROM users WHERE id = %s", (rater,))
+
+
 def news_row(news_id):
     with db.pool.connection() as connection, connection.cursor() as cursor:
         return execute(cursor, "SELECT * FROM news WHERE id = %s", (news_id,))
@@ -3404,6 +3565,7 @@ def run_checks(ids):
     run_api_me_checks(run, run_api_auth_checks(run))
     run_api_rating_checks(run, ids)
     run_api_review_checks(run, ids)
+    run_admin_review_checks(run, ids)
     run_submission_checks(run, ids)
     run_news_checks(run, ids)
 

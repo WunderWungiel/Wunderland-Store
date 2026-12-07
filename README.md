@@ -74,6 +74,14 @@ Admins find every item, hidden ones too, under **Published content** in `/admin/
 
 Every change, and every review decision, is logged in the `admin_log` table and shown as History on the item and the submission. A database created before this needs `db/migrations/002_admin_log.sql` (the command is in its header). Edits move the item up the store's "newest" list and count as an update for phones.
 
+## Ratings and reviews
+
+Signed-in users rate an item from 1 to 5 stars and may add a written review of up to 2,000 characters. A rating on its own is anonymous: it only counts towards the item's average. Publishing text makes the author's username, stars, the text and the date of its last edit public, on the item page (newest three), at `/content/<id>/reviews` and through `GET /api/v1/content/<id>/reviews`. Each review has a **Report this review** link that starts an e-mail naming the item and the review; `docs/api.md` describes the JSON endpoints.
+
+Admins moderate from **Moderate written reviews** on an item's edit page (`/admin/content/<id>/reviews`), where a review can be found by the ID in a report. **Hide** takes the text off the public pages and the API while the stars keep counting; **Restore** puts it back. The author always sees their own text, marked as hidden, and later edits stay hidden until an admin restores them. A form opened before the author edited the text is refused with 409 instead of overwriting the newer text. Every hide and restore is logged in `admin_log` with the review ID, not a copy of the text.
+
+A database created before this needs `db/migrations/010_written_reviews.sql` (the command is in its header), applied before the new code is started. The migration only adds nullable columns and a defaulted flag, so already-running workers keep handling star-only ratings while it runs; the new code needs it, so apply it first, then build and restart.
+
 ## News
 
 Admins write news under **News** in `/admin/` (`/admin/news`): a title and a Markdown text (HTML works too; link images by their URL). **Preview** shows the post as the news page will, without saving it; **Save** publishes it at once on the site, the RSS feed and the API. A post is a row in the `news` table and its file in `content/news/`, named `<id>.md`; posts written by hand before keep their file names.
@@ -152,3 +160,4 @@ Later migrations in `db/migrations/` are applied the same way, in order, to a da
 - `005_ratings_timestamps.sql` records when each rating was made and last changed.
 - `008_updates.sql` adds update snapshots and references to live files for the web review queue.
 - `009_news.sql` records when a news post was last edited and logs admin actions on news.
+- `010_written_reviews.sql` adds the optional text, its edit date and the moderation flag to ratings.
