@@ -2709,17 +2709,19 @@ def run_admin_review_checks(run, ids):
     # The item editor links here; the list shows the author, stars, text and the form's timestamp.
     run.check(admin, 'GET', f'/admin/content/{content_id}', 200, contains=reviews_path)
     page = run.check(admin, 'GET', reviews_path, 200, contains=[
-        'Review to moderate<br/>second line', 'smokeuser1', '4 stars', 'name="review"', 'Hide'])
+        'Review to moderate<br/>second line', 'smokeuser1', '4 stars', 'name="review"', 'Hide',
+        f'name="review_updated_at" value="{review["review_updated_at"].isoformat()}"'])
     match = re.search(rb'name="review_updated_at" value="([^"]+)"', page.get_data()) if page is not None else None
     timestamp = match[1].decode() if match else review['review_updated_at'].isoformat()
 
     run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
               data={'action': 'hide', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
     hidden = review_row(content_id, user_id)
-    run.verify('hiding keeps the stars, the text and its edit date', lambda: (
+    run.verify('hiding keeps the stars, the text and its dates', lambda: (
         hidden['review_hidden'] is True and hidden['rating'] == 4
         and hidden['review_text'] == 'Review to moderate\nsecond line'
-        and hidden['review_updated_at'] == review['review_updated_at']) or hidden)
+        and hidden['review_updated_at'] == review['review_updated_at']
+        and hidden['updated_at'] == review['updated_at']) or hidden)
     run.verify('moderation leaves the aggregate alone', lambda: (
         db.get_rating_distribution(content_id) == aggregate) or db.get_rating_distribution(content_id))
 
@@ -2753,8 +2755,8 @@ def run_admin_review_checks(run, ids):
     run.check(admin, 'POST', f'{moderate_prefix}{review_id}/moderate', 302,
               data={'action': 'restore', 'review_updated_at': timestamp, 'csrf_token': csrf_token(admin)})
     restored = review_row(content_id, user_id)
-    run.verify('restoring shows the text again and keeps its edit date', lambda: (
-        restored['review_hidden'] is False
+    run.verify('restoring shows the text again and keeps its dates', lambda: (
+        restored['review_hidden'] is False and restored['updated_at'] == review['updated_at']
         and restored['review_updated_at'] == review['review_updated_at']) or restored)
     run.check(anonymous, 'GET', f'/content/{content_id}/reviews', 200, contains='Review to moderate')
     run.verify('restoring writes its own audit row', lambda: (
@@ -3286,7 +3288,7 @@ def run_checks(ids):
                 f'<title>{title} • ', str(escape(legal['operator'])), f'mailto:{legal["email"]}', 'Last updated',
                 '/terms">Terms</a>', '/privacy">Privacy</a>', '/copyright">Copyright</a>'])
         run.check(client, 'GET', '/terms', 200, contains=f"law of {escape(legal['country'])}")
-        run.check(client, 'GET', '/privacy', 200, contains='no tracking')
+        run.check(client, 'GET', '/privacy', 200, contains=['no tracking', 'Any signed-in user can write a review'])
         run.check(client, 'GET', f'/item/{content_id}', 200, contains=[
             f'href="mailto:{legal["email"]}?subject=Report%3A%20item%20{content_id}%2C%20Smoke%20Test%20App&amp;body=',
             f'%2Fitem%2F{content_id}%0A%0A'])

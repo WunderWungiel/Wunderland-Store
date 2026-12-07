@@ -80,7 +80,7 @@ Signed-in users rate an item from 1 to 5 stars and may add a written review of u
 
 Admins moderate from **Moderate written reviews** on an item's edit page (`/admin/content/<id>/reviews`), where a review can be found by the ID in a report. **Hide** takes the text off the public pages and the API while the stars keep counting; **Restore** puts it back. The author always sees their own text, marked as hidden, and later edits stay hidden until an admin restores them. A form opened before the author edited the text is refused with 409 instead of overwriting the newer text. Every hide and restore is logged in `admin_log` with the review ID, not a copy of the text.
 
-A database created before this needs `db/migrations/010_written_reviews.sql` (the command is in its header), applied before the new code is started. The migration only adds nullable columns and a defaulted flag, so already-running workers keep handling star-only ratings while it runs; the new code needs it, so apply it first, then build and restart.
+A database created before this needs `db/migrations/010_written_reviews.sql` and `db/migrations/011_rating_updated_at.sql` (the commands are in their headers), applied before the new code is started. 010 adds the nullable text and date columns, the defaulted moderation flag, two checks and an index; 011 narrows the ratings timestamp trigger so moderating a review doesn't move the author's `rated_at` or their order in My ratings. Already-running workers keep serving star-only ratings while the scripts run, though the constraint checks, the index build and the trigger swap briefly block writes to `ratings` rather than failing them. Apply both first, then build and restart.
 
 ## News
 
@@ -161,3 +161,4 @@ Later migrations in `db/migrations/` are applied the same way, in order, to a da
 - `008_updates.sql` adds update snapshots and references to live files for the web review queue.
 - `009_news.sql` records when a news post was last edited and logs admin actions on news.
 - `010_written_reviews.sql` adds the optional text, its edit date and the moderation flag to ratings.
+- `011_rating_updated_at.sql` keeps hiding or restoring a review from moving the rating's `updated_at`.

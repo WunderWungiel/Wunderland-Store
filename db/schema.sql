@@ -937,7 +937,9 @@ CREATE TRIGGER update_news_updated_at BEFORE UPDATE ON public.news FOR EACH ROW 
 -- Name: ratings update_ratings_updated_at; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER update_ratings_updated_at BEFORE UPDATE ON public.ratings FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
+CREATE TRIGGER update_ratings_updated_at BEFORE UPDATE ON public.ratings FOR EACH ROW
+    WHEN ((OLD.rating IS DISTINCT FROM NEW.rating) OR (OLD.review_text IS DISTINCT FROM NEW.review_text))
+    EXECUTE FUNCTION public.update_updated_at_column();
 
 
 --
