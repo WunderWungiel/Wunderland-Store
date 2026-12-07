@@ -602,8 +602,18 @@ def content_download(content_id):
 def rating_response(content_id):
     """The rating object of a visible item, with the token user's own rating as mine."""
     item = get_visible_item(content_id)
-    mine = db.get_user_rating(content_id, g.user['id']) if g.user else None
-    return envelope(fmt.rating_detail(item, db.get_rating_distribution(content_id), mine))
+    entry = db.get_rating_entry(content_id, g.user['id']) if g.user else None
+    mine = entry['rating'] if entry else None
+    return envelope(fmt.rating_detail(item, db.get_rating_distribution(content_id), mine, fmt.own_review(entry)))
+
+
+@api.route(f'/content/<{ID}:content_id>/reviews')
+def content_reviews(content_id):
+    # Public text only, of visible items, newest text edit first.
+    item = get_visible_item(content_id)
+    rows, page, per_page, total = fetch_page(
+        lambda offset, limit: db.get_public_reviews(content_id, offset, limit))
+    return page_envelope([fmt.public_review(row, item) for row in rows], page, per_page, total)
 
 
 @api.route(f'/content/<{ID}:content_id>/rating')
@@ -615,11 +625,20 @@ def content_rating(content_id):
 @token_required
 def content_rating_put(content_id):
     get_visible_item(content_id)
-    value = parse_json_body().get('rating')
+    body = parse_json_body()
+    value = body.get('rating')
     # bool is an int in Python, and 4.0 or "4" isn't an integer to a client either.
     if type(value) is not int or not 1 <= value <= 5:
         raise invalid_parameter('rating', "rating must be an integer from 1 to 5")
-    db.rate(value, content_id, g.user['id'])
+    # No review_text key leaves the written review alone, as an older client expects;
+    # null or blank clears it, and a string creates or replaces it.
+    if 'review_text' in body:
+        try:
+            db.rate(value, content_id, g.user['id'], review_text=body['review_text'])
+        except ValueError as error:
+            raise invalid_parameter('review_text', str(error)) from None
+    else:
+        db.rate(value, content_id, g.user['id'])
     # The new aggregate too, so the client redraws without another request.
     return rating_response(content_id)
 

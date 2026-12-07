@@ -1,7 +1,8 @@
 # Wunderland Store JSON API (v1)
 
 A JSON API for native Symbian store clients (Qt 4.x, Symbian C++). It covers browsing, search, item details,
-ratings, downloads, news, update checks and old Ovi Store links, and, with an account, logging in and rating items.
+ratings and written reviews, downloads, news, update checks and old Ovi Store links, and, with an account, logging
+in and rating and reviewing items.
 
 The examples below are real responses from a test server with example data. Long ones are shortened where marked.
 
@@ -99,7 +100,7 @@ A list that isn't paginated (reference data, clients, update results):
 {"data": [...]}
 ```
 
-A paginated list (`/content`, `/news`, `/me/ratings`):
+A paginated list (`/content`, `/content/{id}/reviews`, `/news`, `/me/ratings`):
 
 ```json
 {
@@ -149,7 +150,7 @@ Each response carries a `Cache-Control` header:
 | `/content-types`, `/platforms`, `/categories` and their single items | `public, max-age=3600` |
 | `/content/{id}/related` (random order), `POST /updates`, `POST /auth/token`, `POST /auth/register`, `POST /auth/password-reset` and `POST /me/password` | `no-store` |
 | Errors and redirects | `no-store` |
-| Everything else (`/`, content lists and items, ratings, news, clients, legacy lookups) | `no-cache` |
+| Everything else (`/`, content lists and items, ratings, reviews, news, clients, legacy lookups) | `no-cache` |
 | Any other `200` to a request with a token | `private, no-cache` |
 
 `no-cache` means "you may store it, but check with the server before reusing it". The API sends no `ETag` or
@@ -231,7 +232,7 @@ Give each parameter the endpoint reads at most once. A repeated one (`?platform=
 
 ### Pagination
 
-`/content`, `/news` and `/me/ratings` are paginated.
+`/content`, `/content/{id}/reviews`, `/news` and `/me/ratings` are paginated.
 
 | Parameter | Default | Allowed |
 |---|---|---|
@@ -345,7 +346,7 @@ What [`GET /content/{id}`](#get-contentid) returns: every summary field, plus:
 | `uid` | string or `null` | The Symbian UID of the installed app, as `0x` plus 8 hex digits (`0x2001C3A2`). Compare case-insensitively. |
 | `screenshots` | list | `[{"url": string}]`, JPEG, in display order. Objects so that more fields (size) can be added. |
 | `addon` | object or `null` | Extra notes and/or an extra file. `null` when there's neither. Inside it, `text` (string or `null`) and `url` (string or `null`) can each be `null`. |
-| `links` | object | The summary's `self` and `web`, plus `related` and `rating` (the item's sub-resources) and `report`. |
+| `links` | object | The summary's `self` and `web`, plus `related`, `rating` and `reviews` (the item's sub-resources) and `report`. |
 
 `links.report` is a `mailto:` URL, not an HTTP one: an email to the store's legal contact, with the item named in
 the subject and its web page in the body, as the web store's "Report this item" link. Offer it on the item screen
@@ -361,6 +362,50 @@ for reporting an infringing or broken item; a client that can't send email can s
 
 ```json
 {"average": 4.2, "count": 12, "rounded": 4}
+```
+
+### Review
+
+A written review attached to a rating. Only reviews with text are public.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | integer | The rating's ID. Use it in a report. |
+| `username` | string | The author's public username. The email is never shown. |
+| `rating` | integer | The author's stars, 1 to 5. |
+| `text` | string | Plain text with `\n` line breaks, never HTML. At most 2,000 Unicode code points. |
+| `updated_at` | timestamp | When the author last changed the text (not when they last changed the stars). |
+| `report_url` | string | A `mailto:` URL, not an HTTP one: an email to the store's legal contact naming the item and review. Like `links.report`, a client that can't send email can show the address after `mailto:`. |
+
+```json
+{
+  "id": 57,
+  "rating": 4,
+  "report_url": "mailto:legal@example.com?subject=Report%3A%20review%2057%20of%20item%20128%2C%20Handy%20Notes&body=...",
+  "text": "Works well on my E72.\nThe search is very fast.",
+  "updated_at": "2026-12-04T10:00:00Z",
+  "username": "nokiafan1"
+}
+```
+
+A review hidden by an admin is left out of the public list, as is the review of an item that has been hidden, and
+its author is not shown publicly. Its author still sees it in `my_review` and `/me/ratings`, marked `hidden: true`;
+editing it again doesn't make it public until an admin restores it. Publish text only if you're willing to make your
+username, stars, review text and text edit date public.
+
+### Own review
+
+Your own written review, from [`GET /content/{id}/rating`](#get-contentidrating) (`my_review`) and
+[`GET /me/ratings`](#get-meratings) (`review`). `null` when you have no rating or your rating has no text.
+
+| Field | Type | Notes |
+|---|---|---|
+| `text` | string | As you wrote it, with `\n` line breaks. |
+| `updated_at` | timestamp | When you last changed the text. `null` only if the text was cleared, in which case the whole object is `null`. |
+| `hidden` | boolean | `true` while an admin is holding the review back. Only you see this; the public list leaves it out either way. |
+
+```json
+{"hidden": false, "text": "Works well on my E72.\nThe search is very fast.", "updated_at": "2026-12-04T10:00:00Z"}
 ```
 
 ### Download
@@ -461,7 +506,8 @@ after login.
 | GET | [`/content/{id}`](#get-contentid) | Item detail |
 | GET | [`/content/{id}/related`](#get-contentidrelated) | Items from the same category |
 | GET | [`/content/{id}/rating`](#get-contentidrating) | Rating with the number of ratings per star, and your own |
-| PUT, DELETE | [`/content/{id}/rating`](#put-contentidrating) | Rate an item, or take the rating back (token) |
+| GET | [`/content/{id}/reviews`](#get-contentidreviews) | Published written reviews (paginated) |
+| PUT, DELETE | [`/content/{id}/rating`](#put-contentidrating) | Rate an item, write or clear a review, or take both back (token) |
 | GET | [`/content/{id}/download`](#get-contentiddownload) | Redirect to the file |
 | POST | [`/updates`](#post-updates) | Update check for installed apps |
 | GET | [`/news`](#get-news), `/news/{id}` | News (paginated) |
@@ -685,6 +731,7 @@ doesn't, nor does a `GET` with an admin's token.
     "links": {
       "rating": "http://ovi.wunderwungiel.pl/api/v1/content/128/rating",
       "related": "http://ovi.wunderwungiel.pl/api/v1/content/128/related",
+      "reviews": "http://ovi.wunderwungiel.pl/api/v1/content/128/reviews",
       "report": "mailto:legal@example.com?subject=Report%3A%20item%20128%2C%20Handy%20Notes&body=Item%20page%3A%20https%3A%2F%2Fovi.wunderwungiel.pl%2Fitem%2F128%0A%0AWhat%20is%20wrong%20with%20it%2C%20and%20who%20you%20are%20%28if%20you%20hold%20rights%20in%20it%29%3A%0A",
       "self": "http://ovi.wunderwungiel.pl/api/v1/content/128",
       "web": "http://ovi.wunderwungiel.pl/item/128"
@@ -732,7 +779,9 @@ Not paginated, since the order changes each time. `meta.total` is the number ret
 
 The item's [rating](#rating) plus the number of ratings per star. `distribution` always has all five keys, as strings
 (JSON object keys are always strings). `mine` is your own rating, 1 to 5, with a token; `null` when you haven't rated
-the item or send no token.
+the item or send no token. `my_review` is your own [review](#own-review) with a token, `null` when you send no token,
+haven't rated the item or wrote no text. It's private to you: it's shown even while an admin holds it back
+(`hidden: true`), and nobody else sees it there.
 
 ```json
 {
@@ -742,8 +791,45 @@ the item or send no token.
     "count": 12,
     "distribution": {"1": 0, "2": 1, "3": 1, "4": 4, "5": 6},
     "mine": 4,
+    "my_review": {"hidden": false, "text": "Works well on my E72.\nThe search is very fast.", "updated_at": "2026-12-04T10:00:00Z"},
     "rounded": 4
   }
+}
+```
+
+A star-only rating has `"my_review": null` even though `mine` is set.
+
+### `GET /content/{id}/reviews`
+
+The item's published written reviews, newest text edit first; ties are broken by rating ID, highest first. Paginated
+([Pagination](#pagination)). Each row is a [review](#review).
+
+Only text counts: a star-only rating never appears here and its author stays private. A review an admin has hidden is
+left out, as is every review of a hidden item (which is a `404`, like the item itself). It works without a token.
+
+`GET /content/128/reviews?per_page=2`:
+
+```json
+{
+  "data": [
+    {
+      "id": 57,
+      "rating": 4,
+      "report_url": "mailto:legal@example.com?subject=Report%3A%20review%2057%20of%20item%20128%2C%20Handy%20Notes&body=...",
+      "text": "Works well on my E72.\nThe search is very fast.",
+      "updated_at": "2026-12-04T10:00:00Z",
+      "username": "nokiafan1"
+    },
+    {
+      "id": 42,
+      "rating": 5,
+      "report_url": "mailto:legal@example.com?subject=Report%3A%20review%2042%20of%20item%20128%2C%20Handy%20Notes&body=...",
+      "text": "Exactly what I needed.",
+      "updated_at": "2026-11-20T08:30:00Z",
+      "username": "e72user"
+    }
+  ],
+  "meta": {"page": 1, "per_page": 2, "total": 9, "total_pages": 5}
 }
 ```
 
@@ -755,14 +841,50 @@ Token. Rates the item, or changes your rating of it. Body:
 {"rating": 4}
 ```
 
-`rating` must be an integer from 1 to 5: `4.0`, `"4"` and `true` are `400 invalid_parameter`. The answer is the
-whole rating object of [`GET /content/{id}/rating`](#get-contentidrating), with the new average and `mine`, so you
-can redraw without another request. A hidden or unknown item is `404`.
+`rating` is required and must be an integer from 1 to 5: `4.0`, `"4"` and `true` are `400 invalid_parameter`. The
+answer is the whole rating object of [`GET /content/{id}/rating`](#get-contentidrating), with the new average, `mine`
+and `my_review`, so you can redraw without another request. A hidden or unknown item is `404`.
+
+`review_text` is optional and is the written review to publish with the stars:
+
+| `review_text` | Effect |
+|---|---|
+| omitted (or the key absent) | Your stars change; any written review stays exactly as it is. Older clients that only send stars keep working, and keep the review they wrote earlier. |
+| `null` or a blank/whitespace-only string | Your written review is cleared; the stars are kept. |
+| a non-blank string | Your review is created, or replaced if you already had one. |
+
+Text is plain text: line endings become `\n`, leading and trailing whitespace is trimmed, and internal line breaks
+stay. It must be at most 2,000 Unicode code points, may not contain a NUL, and must be valid Unicode (no unpaired
+surrogates); anything else is `400 invalid_parameter` with `details.parameter` = `"review_text"`. A refused request
+changes nothing, neither the stars nor the review.
+
+Publishing text makes your **public username**, stars, review text and text edit date public immediately, on the web
+store and in [`GET /content/{id}/reviews`](#get-contentidreviews). Publish text only if you're willing to share them.
+The ID is the rating's ID, which is what a report names.
+
+Posting a review:
+
+```json
+{"rating": 4, "review_text": "Works well on my E72.\nThe search is very fast."}
+```
+
+Changing only the stars, and leaving the review alone:
+
+```json
+{"rating": 5}
+```
+
+Clearing the review but keeping the stars:
+
+```json
+{"rating": 4, "review_text": null}
+```
 
 ### `DELETE /content/{id}/rating`
 
-Token. Takes your rating back. The answer is the rating object with `"mine": null`; taking back a rating you never
-gave is fine and gives the same answer.
+Token. Takes your rating back: your stars **and** your written review are removed together, as is any moderation
+state. The answer is the rating object with `"mine": null` and `"my_review": null`; taking back a rating you never
+gave is fine and gives the same answer. A later rating is a new entry, without the old text.
 
 Both work through `POST` with `X-HTTP-Method-Override` (see [Methods](#methods)).
 
@@ -1087,12 +1209,18 @@ hidden are left out and not counted.
 |---|---|---|
 | `rating` | integer | 1 to 5. |
 | `rated_at` | timestamp | When you last gave or changed it. |
+| `review` | object or `null` | Your [own review](#own-review), the same object as `my_review` of [`GET /content/{id}/rating`](#get-contentidrating); `null` when you wrote none. |
 | `content` | object | The item's [summary](#content-summary). |
 
 ```json
 {
   "data": [
-    {"content": {"id": 128, "title": "Handy Notes", "...": "..."}, "rated_at": "2026-12-04T10:00:00Z", "rating": 4}
+    {
+      "content": {"id": 128, "title": "Handy Notes", "...": "..."},
+      "rated_at": "2026-12-04T10:00:00Z",
+      "rating": 4,
+      "review": {"hidden": false, "text": "Works well on my E72.\nThe search is very fast.", "updated_at": "2026-12-04T10:00:00Z"}
+    }
   ],
   "meta": {"page": 1, "per_page": 10, "total": 1, "total_pages": 1}
 }
@@ -1113,7 +1241,8 @@ straight to `GET /content?type=themes&platform=s60v3`.
 **Search.** `GET /content?q=notes&platform=s60v3`. Add `type=` to search one type only.
 
 **Item page.** `GET /content/{id}` (from the summary's `links.self`), then `links.related` for the row below it.
-Load the icon and screenshots lazily; on slow links, only when the user scrolls to them.
+Load the icon and screenshots lazily; on slow links, only when the user scrolls to them. If the item has written
+reviews, offer `links.reviews` below the description.
 
 **Download.** Request `download.url`, read `Location` from the `302`, request that, and hand the file to the
 installer. Check `download.external` first and warn the user when it's `true`.
@@ -1133,8 +1262,11 @@ the token alive), a `401 invalid_token` means it's gone: drop it and show the lo
 **Registering.** `POST /auth/register`, then tell the user to open the link in the email. Logging in before that
 gives `403 email_not_confirmed`; say so rather than "wrong password".
 
-**Rating.** On the item page, `GET` the item's `links.rating` with the token to show the stars and `mine`. When the
-user picks a value, `PUT` it there (or `POST` with `X-HTTP-Method-Override: PUT`) and redraw from the answer.
+**Rating and reviews.** On the item page, `GET` the item's `links.rating` with the token to show the stars, `mine`
+and your own review in `my_review`. When the user picks a value, `PUT` it there (or `POST` with
+`X-HTTP-Method-Override: PUT`) and redraw from the answer. Send `review_text` to publish or change a written review,
+`null` to clear it, or leave the key out to change only the stars. Load `links.reviews` for the public list; each row
+has a `report_url` for reporting it.
 
 **Error handling.** Parse the JSON body and switch on `error.code`. If the body isn't JSON (a proxy answered), fall
 back to the HTTP status. A `404` on an item you had saved means it's gone or hidden: drop it from favourites.

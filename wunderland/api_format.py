@@ -11,12 +11,13 @@ import os
 from datetime import timezone
 from decimal import ROUND_HALF_UP, Decimal
 
-from .helpers import external_url_for, get_download_url, get_file_size, report_mailto
+from .helpers import external_url_for, get_download_url, get_file_size, report_mailto, review_report_mailto
 
 API_ENDPOINTS = {
     'content': 'api.content_item',
     'related': 'api.content_related',
     'rating': 'api.content_rating',
+    'reviews': 'api.content_reviews',
     'download': 'api.content_download',
     'news': 'api.news_item',
 }
@@ -74,17 +75,45 @@ def rating(item):
     }
 
 
-def rating_detail(item, distribution, mine):
+def rating_detail(item, distribution, mine, my_review=None):
     """GET /content/{id}/rating: the rating block plus the number of ratings per star.
 
     distribution maps star values (1-5) to counts; missing stars count as 0. mine is
-    the token user's rating, None when anonymous or not rated.
+    the token user's rating, None when anonymous or not rated. my_review is the
+    caller's written review (own_review), None when they have none.
     """
     return {
         'content_id': item['id'],
         **rating(item),
         'distribution': {str(star): distribution.get(star, 0) for star in range(1, 6)},
         'mine': mine,
+        'my_review': my_review,
+    }
+
+
+def public_review(row, item):
+    """A review in db.get_public_reviews()' shape: public fields and a report link."""
+    return {
+        'id': row['id'],
+        'username': row['username'],
+        'rating': row['rating'],
+        'text': text(row['text']),
+        'updated_at': iso(row['updated_at']),
+        'report_url': review_report_mailto(item, row['id']),
+    }
+
+
+def own_review(row):
+    """The caller's own review from a db.get_rating_entry()/get_user_ratings() row, or None.
+
+    hidden says an admin is holding it back; its text and edit date are unchanged.
+    """
+    if row is None or row['review_text'] is None:
+        return None
+    return {
+        'text': row['review_text'],
+        'updated_at': iso(row['review_updated_at']),
+        'hidden': row['review_hidden'],
     }
 
 
@@ -93,6 +122,7 @@ def user_rating(row):
     return {
         'rating': row['rating'],
         'rated_at': iso(row['updated_at']),
+        'review': own_review(row),
         'content': content_summary(row['item']),
     }
 
@@ -168,6 +198,7 @@ def content_detail(item):
     data['links'].update({
         'related': external_url_for(API_ENDPOINTS['related'], content_id=item['id']),
         'rating': external_url_for(API_ENDPOINTS['rating'], content_id=item['id']),
+        'reviews': external_url_for(API_ENDPOINTS['reviews'], content_id=item['id']),
         # A mailto: link to the legal contact, as the web item page's "Report this item".
         'report': report_mailto(item),
     })

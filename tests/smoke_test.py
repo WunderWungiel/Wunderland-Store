@@ -2476,6 +2476,198 @@ def run_api_rating_checks(run, ids):
         run.check(client, 'DELETE', '/api/v1/auth/token', 200, api=True, request_headers=auth)
 
 
+def run_api_review_checks(run, ids):
+    """Written reviews through the JSON API, with the web editor as the other client."""
+    content_id, hidden_id = ids['content_id'], ids['hidden_id']
+    rating = f'/api/v1/content/{content_id}/rating'
+    collection = f'/api/v1/content/{content_id}/reviews'
+    my_ratings = '/api/v1/me/ratings'
+    no_cache = {'Cache-Control': 'no-cache'}
+    private = {'Cache-Control': 'private, no-cache'}
+    extra = []
+
+    def entry():
+        return db.get_rating_entry(content_id, user_id)
+
+    def set_review_time(review_id, timestamp):
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_updated_at = %s WHERE id = %s", (timestamp, review_id))
+
+    with app.test_client() as client:
+        token = api_login(run, client, password=API_PASSWORD + '2', device_name='Reviews')
+        auth = bearer(token)
+        user_id = db.get_api_token_user(token)['id']
+
+        # A new item has no published reviews; its author is not public without text.
+        run.check(client, 'GET', collection, 200, api=True, headers=no_cache,
+                  contains=['"data":[]', '"total":0', '"total_pages":1'])
+        run.check(client, 'GET', collection, 200, api=True, request_headers=auth, headers=private)
+        run.check(client, 'GET', rating, 200, api=True, contains=['"mine":null', '"my_review":null'])
+        run.check(client, 'PUT', rating, 401, api=True, json_body={'rating': 4, 'review_text': 'No token'},
+                  contains='"unauthorized"')
+
+        # Stars only: the rating is mine, but there is no review to publish.
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 3},
+                  contains=['"mine":3', '"my_review":null'])
+        run.check(client, 'GET', collection, 200, api=True, headers=no_cache,
+                  contains='"total":0', lacks='smokeapi1')
+
+        # A written review comes back cleaned, dated and with its hold flag.
+        response = run.check(client, 'PUT', rating, 200, api=True, request_headers=auth,
+                             json_body={'rating': 4, 'review_text': ' Zażółć gęślą jaźń 🎉\r\nSecond line '})
+        data = response.get_json().get('data', {}) if response else {}
+        run.verify('PUT review_text stores UTF-8 text and its edit date', lambda: (
+            data.get('mine') == 4
+            and data.get('my_review', {}).get('text') == 'Zażółć gęślą jaźń 🎉\nSecond line'
+            and data.get('my_review', {}).get('hidden') is False
+            and str(data.get('my_review', {}).get('updated_at', '')).endswith('Z')) or data)
+
+        # The public list: the author, stars, text, UTC timestamp and a report link.
+        response = run.check(client, 'GET', collection, 200, api=True, headers=no_cache,
+                             contains=['"total":1', '"username":"smokeapi1"', '"rating":4'])
+        rows = response.get_json().get('data', []) if response else []
+        run.verify('the public review list carries the author, stars, text and report link', lambda: (
+            len(rows) == 1 and rows[0]['text'] == 'Zażółć gęślą jaźń 🎉\nSecond line'
+            and rows[0]['rating'] == 4 and rows[0]['username'] == 'smokeapi1'
+            and rows[0]['updated_at'].endswith('Z')
+            and rows[0]['report_url'].startswith('mailto:legal@example.com?')
+            and f'review%20{rows[0]["id"]}%20of%20item%20{content_id}' in rows[0]['report_url'])
+            or rows)
+        run.check(client, 'GET', collection, 200, api=True, request_headers=auth, lacks=API_EMAIL)
+
+        # My ratings carries the same object under "review".
+        response = run.check(client, 'GET', my_ratings, 200, api=True, request_headers=auth, headers=private,
+                             contains=['"total":1', '"review":{'])
+        rows = response.get_json().get('data', []) if response else []
+        run.verify("/me/ratings adds the owner's review", lambda: (
+            rows and rows[0]['rating'] == 4 and rows[0]['review']['hidden'] is False
+            and rows[0]['review']['text'] == 'Zażółć gęślą jaźń 🎉\nSecond line'
+            and rows[0]['review']['updated_at'].endswith('Z')) or rows)
+
+        # A hidden review stays private to its owner, for anonymous visitors, other
+        # signed-in users and the author's own copy of the public list.
+        other_id = db.get_user_by_email(OTHER_EMAIL)['id']
+        other_token, other_row = db.create_api_token(other_id, 'Review reader')
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_hidden = true WHERE content_id = %s AND user_id = %s",
+                    (content_id, user_id))
+        try:
+            for headers in ({}, {'headers': no_cache}, {'request_headers': bearer(other_token)}):
+                run.check(client, 'GET', collection, 200, api=True,
+                          contains='"total":0', lacks='smokeapi1', **headers)
+            run.check(client, 'GET', rating, 200, api=True, request_headers=auth, contains='"hidden":true')
+            run.check(client, 'GET', rating, 200, api=True, contains='"my_review":null')
+            response = run.check(client, 'GET', my_ratings, 200, api=True, request_headers=auth,
+                                 contains='"total":1')
+            rows = response.get_json().get('data', []) if response else []
+            run.verify('the owner still reads a hidden review privately', lambda: (
+                rows and rows[0]['review']['hidden'] is True and rows[0]['review']['text'].startswith('Zażółć'))
+                or rows)
+        finally:
+            with db.pool.connection() as connection, connection.cursor() as cursor:
+                execute(cursor, "UPDATE ratings SET review_hidden = false WHERE content_id = %s AND user_id = %s",
+                        (content_id, user_id))
+            db.revoke_api_token(other_row['id'], other_id)
+
+        # Omitted review_text preserves the text and its edit date; null or blank clears it.
+        before = entry()
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 5})
+        after = entry()
+        run.verify('PUT without review_text preserves the written review', lambda: (
+            after['rating'] == 5 and after['review_text'] == before['review_text']
+            and after['review_updated_at'] == before['review_updated_at']
+            and after['review_hidden'] == before['review_hidden']) or (before, after))
+        for cleared in (None, '   \r\n '):
+            run.check(client, 'PUT', rating, 200, api=True, request_headers=auth,
+                      json_body={'rating': 4, 'review_text': cleared},
+                      contains='"my_review":null')
+            run.verify('null or blank review_text clears the review', lambda: (
+                entry()['review_text'] is None and entry()['review_updated_at'] is None)
+                or entry())
+
+        # Limits: 2,000 code points pass, 2,001 and invalid Unicode or types are refused.
+        # Sent as raw UTF-8, as a device does: JSON escaping a 2,000-emoji review would
+        # exceed the 16 KiB body limit even though the text itself is allowed.
+        response = run.check(client, 'PUT', rating, 200, api=True, request_headers=auth,
+                             data=json.dumps({'rating': 4, 'review_text': '🎉' * 2000},
+                                             ensure_ascii=False).encode('utf-8'))
+        data = response.get_json().get('data', {}) if response else {}
+        run.verify('PUT takes a 2,000-code-point review', lambda: (
+            data.get('my_review', {}).get('text') == '🎉' * 2000) or data)
+        before = entry()
+        for bad in ('x' * 2001, 'a\x00b', 'a\ud800b', 5, True, [], {}):
+            run.check(client, 'PUT', rating, 400, api=True, request_headers=auth,
+                      json_body={'rating': 4, 'review_text': bad},
+                      contains=['"invalid_parameter"', '"parameter":"review_text"'])
+        run.verify('a refused review changes nothing', lambda: entry() == before or (before, entry()))
+
+        # The method override carries text too, and deleting removes stars and text.
+        override = lambda method: {**auth, 'X-HTTP-Method-Override': method}  # noqa: E731
+        run.check(client, 'POST', rating, 200, api=True, request_headers=override('PUT'),
+                  json_body={'rating': 2, 'review_text': 'Override text'}, contains='"text":"Override text"')
+        run.check(client, 'POST', rating, 200, api=True, request_headers=override('DELETE'),
+                  contains=['"mine":null', '"my_review":null'])
+        run.verify('deleting a rating deletes its review', lambda: (
+            entry() is None and db.get_public_reviews(content_id, 0, 50)[1] == 0) or entry())
+
+        # A web-written review is preserved by an old client that only sends stars.
+        web = app.test_client()
+        login(run, web, API_EMAIL, API_PASSWORD + '2')
+        run.check(web, 'POST', f'/content/{content_id}/rate', 302, location=f'/item/{content_id}',
+                  data={'rating': '5', 'review_text': 'Written on the web', 'csrf_token': csrf_token(web)})
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth, json_body={'rating': 4})
+        run.verify('an old client keeps a web-written review', lambda: (
+            entry()['rating'] == 4 and entry()['review_text'] == 'Written on the web') or entry())
+
+        # An API-written review is editable on the web, and the web sees it pre-filled.
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth,
+                  json_body={'rating': 3, 'review_text': 'Written through the API'})
+        run.check(web, 'GET', f'/content/{content_id}/rate', 200, contains='Written through the API')
+        run.check(web, 'POST', f'/content/{content_id}/rate', 302, location=f'/item/{content_id}',
+                  data={'rating': '3', 'review_text': 'Edited on the web', 'csrf_token': csrf_token(web)})
+        run.check(client, 'GET', rating, 200, api=True, request_headers=auth,
+                  contains='"text":"Edited on the web"')
+
+        # Pagination: newest text edit first, rating ID descending for ties, real total past the end.
+        run.check(client, 'PUT', rating, 200, api=True, request_headers=auth,
+                  json_body={'rating': 4, 'review_text': 'Owner review'})
+        for number in range(3):
+            extra.append(new_rater(f'smokereviewapi{number}'))
+            db.rate(3, content_id, extra[-1], review_text=f'Rater review {number}')
+        owner_review = review_row(content_id, user_id)
+        rater_reviews = [review_row(content_id, rater) for rater in extra]
+        set_review_time(owner_review['id'], '2026-01-01T00:05:00Z')
+        set_review_time(rater_reviews[2]['id'], '2026-01-01T00:03:00Z')
+        for rater in rater_reviews[:2]:
+            set_review_time(rater['id'], '2026-01-01T00:02:00Z')
+        expected = [owner_review['id'], rater_reviews[2]['id'], rater_reviews[1]['id'], rater_reviews[0]['id']]
+
+        def review_ids(page, per_page):
+            response = client.get(f'{collection}?page={page}&per_page={per_page}')
+            return [row['id'] for row in response.get_json().get('data', [])]
+
+        run.verify('the review list pages newest edit first, ties by ID descending', lambda: (
+            review_ids(1, 2) == expected[:2] and review_ids(2, 2) == expected[2:]) or (
+            review_ids(1, 2), review_ids(2, 2)))
+        run.check(client, 'GET', f'{collection}?page=3&per_page=2', 200, api=True,
+                  contains=['"data":[]', '"total":4', '"total_pages":2'])
+        run.check(client, 'GET', f'{collection}?per_page=51', 400, api=True, contains='"per_page"')
+
+        # Visibility: a hidden item has no public collection at all.
+        for path in (f'/api/v1/content/{hidden_id}/reviews', f'/api/v1/content/999999/reviews'):
+            run.check(client, 'GET', path, 404, api=True, contains='"not_found"')
+        run.check(client, 'GET', f'/api/v1/content/{hidden_id}/rating', 404, api=True)
+
+        # Clean up: the four reviews above and the API user's own rating.
+        db.unrate(content_id, user_id)
+        for rater in extra:
+            db.unrate(content_id, rater)
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM users WHERE id = ANY(%s)", (extra,))
+        run.check(client, 'GET', collection, 200, api=True, contains='"total":0')
+        run.check(client, 'DELETE', '/api/v1/auth/token', 200, api=True, request_headers=auth)
+
+
 def news_row(news_id):
     with db.pool.connection() as connection, connection.cursor() as cursor:
         return execute(cursor, "SELECT * FROM news WHERE id = %s", (news_id,))
@@ -3211,6 +3403,7 @@ def run_checks(ids):
     run_password_reset_checks(run)
     run_api_me_checks(run, run_api_auth_checks(run))
     run_api_rating_checks(run, ids)
+    run_api_review_checks(run, ids)
     run_submission_checks(run, ids)
     run_news_checks(run, ids)
 
