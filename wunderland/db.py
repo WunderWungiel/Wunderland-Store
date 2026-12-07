@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
 from .config import CONTENT_DIR, DATABASE
+from .reviews import normalize_text
 
 # Each worker owns a pool; keep idle connections low and cap concurrent queries.
 pool = ConnectionPool(min_size=1, max_size=4, kwargs={
@@ -503,14 +504,35 @@ def get_legacy_content_id(old_id, content_type_id):
             return result['new_id'] if result else None
 
 
-def rate(rating, content_id, user_id):
+# A stars-only write leaves the written review, its date and its hold as they are.
+KEEP_REVIEW = object()
+
+
+def rate(rating, content_id, user_id, *, review_text=KEEP_REVIEW):
+    """Set a user's stars, and create, replace or clear the review text the caller passes.
+
+    review_text left at KEEP_REVIEW leaves the text alone; None or blank text clears it.
+    The text date moves only when the normalized text changes, and a hold survives
+    every write, so a hidden review stays hidden until an admin restores it.
+    """
+    keep = review_text is KEEP_REVIEW
+    text = None if keep else normalize_text(review_text)
 
     with pool.connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute("""
-                INSERT INTO ratings (content_id, rating, user_id) VALUES (%s, %s, %s)
-                ON CONFLICT (content_id, user_id) DO UPDATE SET rating = EXCLUDED.rating
-            """, (content_id, rating, user_id))
+                INSERT INTO ratings (content_id, rating, user_id, review_text, review_updated_at)
+                VALUES (%s, %s, %s, %s, CASE WHEN %s::text IS NULL THEN NULL ELSE now() END)
+                ON CONFLICT (content_id, user_id) DO UPDATE SET
+                    rating = EXCLUDED.rating,
+                    review_text = CASE WHEN %s THEN ratings.review_text ELSE EXCLUDED.review_text END,
+                    review_updated_at = CASE
+                        WHEN %s THEN ratings.review_updated_at
+                        WHEN EXCLUDED.review_text IS NULL THEN NULL
+                        WHEN ratings.review_text IS DISTINCT FROM EXCLUDED.review_text THEN now()
+                        ELSE ratings.review_updated_at
+                    END
+            """, (content_id, rating, user_id, text, text, keep, keep))
 
 
 def unrate(content_id, user_id):
@@ -527,14 +549,26 @@ def get_user_rating(content_id, user_id):
         return row['rating'] if row else None
 
 
+def get_rating_entry(content_id, user_id):
+    """The owner's rating row with its review fields, or None when there is no rating."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT rating, review_text, review_updated_at, review_hidden
+            FROM ratings WHERE content_id = %s AND user_id = %s
+        """, (content_id, user_id))
+        return cursor.fetchone()
+
+
 def get_user_ratings(user_id, offset, limit):
     """A page of a user's ratings of visible items, last changed first, and their total.
 
-    Returns ([{'rating', 'updated_at', 'item'}], total), item in get_content()'s shape.
+    Returns ([{'rating', 'updated_at', 'review_text', 'review_updated_at', 'review_hidden', 'item'}],
+    total), item in get_content()'s shape.
     """
     with _cursor() as cursor:
         cursor.execute("""
-            SELECT ratings.content_id, ratings.rating, ratings.updated_at, COUNT(*) OVER() AS total
+            SELECT ratings.content_id, ratings.rating, ratings.updated_at, ratings.review_text,
+                   ratings.review_updated_at, ratings.review_hidden, COUNT(*) OVER() AS total
             FROM ratings JOIN content ON content.id = ratings.content_id AND content.visible
             WHERE ratings.user_id = %s
             ORDER BY ratings.updated_at DESC, ratings.id DESC
@@ -547,8 +581,34 @@ def get_user_ratings(user_id, offset, limit):
     items, _ = get_content(content_ids=[row['content_id'] for row in rows])
     by_id = {item['id']: item for item in items}
     # An item hidden since the first query is left out of the page.
-    return [{'rating': row['rating'], 'updated_at': row['updated_at'], 'item': by_id[row['content_id']]}
+    return [{'rating': row['rating'], 'updated_at': row['updated_at'], 'review_text': row['review_text'],
+             'review_updated_at': row['review_updated_at'], 'review_hidden': row['review_hidden'],
+             'item': by_id[row['content_id']]}
             for row in rows if row['content_id'] in by_id], rows[0]['total']
+
+
+def get_public_reviews(content_id, offset, limit):
+    """A page of an item's published reviews and their total, newest text edit first.
+
+    Returns ([{'id', 'username', 'rating', 'text', 'updated_at'}], total). Hidden text and
+    reviews of hidden items are left out; the row carries the public username only.
+    """
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT ratings.id, users.username, ratings.rating, ratings.review_text AS text,
+                   ratings.review_updated_at AS updated_at, COUNT(*) OVER() AS total
+            FROM ratings
+            JOIN content ON content.id = ratings.content_id AND content.visible
+            JOIN users ON users.id = ratings.user_id
+            WHERE ratings.content_id = %s AND ratings.review_text IS NOT NULL AND NOT ratings.review_hidden
+            ORDER BY ratings.review_updated_at DESC, ratings.id DESC
+            LIMIT %s OFFSET %s
+        """, (content_id, limit, offset))
+        rows = cursor.fetchall()
+    if not rows:
+        return [], 0
+    total = rows[0].pop('total')
+    return rows, total
 
 
 def increment_counter(content_id):

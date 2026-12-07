@@ -1540,6 +1540,176 @@ def run_rating_timestamp_checks(run, ids):
         execute(cursor, "DELETE FROM ratings WHERE content_id = %s AND user_id = %s", (content_id, user_id))
 
 
+def review_row(content_id, user_id):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT id, rating, review_text, review_updated_at, review_hidden, created_at, "
+                               "updated_at FROM ratings WHERE content_id = %s AND user_id = %s",
+                       (content_id, user_id))
+
+
+def new_rater(username):
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, """
+            INSERT INTO users (email, password, confirmed, username)
+            VALUES (%s, 'x', true, %s) RETURNING id""", (f'smoke-{username}@example.com', username))['id']
+
+
+def run_review_storage_checks(run, ids):
+    """Written reviews: normalization, the upsert's text rules and the public collection."""
+    import importlib
+    content_id, user_id = ids['content_id'], ids['user_id']
+
+    def normalize(value):
+        try:
+            return importlib.import_module('wunderland.reviews').normalize_text(value)
+        except ValueError:
+            return 'invalid'
+        except (ImportError, AttributeError):
+            return 'missing'
+
+    run.verify('normalize_text turns CRLF and CR into LF and trims', lambda: (
+        normalize('  One\r\nTwo\rThree  ') == 'One\nTwo\nThree') or normalize('  One\r\nTwo\rThree  '))
+    run.verify('normalize_text clears blank and whitespace-only text', lambda: (
+        normalize(' \r\n\t ') is None and normalize(None) is None) or normalize(' \r\n\t '))
+    run.verify('normalize_text takes 2,000 code points', lambda: (
+        normalize('🎉' * 2000) == '🎉' * 2000) or 'refused 2,000 code points')
+    run.verify('normalize_text refuses 2,001 code points', lambda: (
+        normalize('x' * 2001) == 'invalid') or 'accepted 2,001 code points')
+    run.verify('normalize_text refuses a NUL', lambda: (
+        normalize('a\x00b') == 'invalid') or 'accepted a NUL')
+    run.verify('normalize_text refuses an unpaired surrogate', lambda: (
+        normalize('a\ud800b') == 'invalid') or 'accepted an unpaired surrogate')
+
+    db.unrate(content_id, user_id)
+    state = {}
+
+    def star_only():
+        db.rate(3, content_id, user_id)
+        state['star'] = db.get_rating_entry(content_id, user_id)
+        state['row'] = review_row(content_id, user_id)
+        return (state['star'] == {'rating': 3, 'review_text': None, 'review_updated_at': None,
+                                  'review_hidden': False}
+                and state['row']['review_text'] is None and state['row']['review_updated_at'] is None
+                and state['row']['review_hidden'] is False) or (state['star'], state['row'])
+    run.verify('a star-only rating starts without review fields', star_only)
+
+    def public_hides_star_only():
+        rows, total = db.get_public_reviews(content_id, 0, 10)
+        return (rows == [] and total == 0) or (rows, total)
+    run.verify('the public collection leaves star-only ratings out', public_hides_star_only)
+
+    def create_text():
+        db.rate(4, content_id, user_id, review_text='  First\r\nline  ')
+        state['entry'] = db.get_rating_entry(content_id, user_id)
+        state['row_after_create'] = review_row(content_id, user_id)
+        return (state['entry']['rating'] == 4 and state['entry']['review_text'] == 'First\nline'
+                and state['entry']['review_updated_at'] is not None and not state['entry']['review_hidden']
+                and state['row_after_create']['created_at'] == state['row']['created_at']) or (
+                state['entry'], state['row'])
+    run.verify('posting text stores the normalized review and keeps created_at', create_text)
+
+    def public_lists_text():
+        rows, total = db.get_public_reviews(content_id, 0, 10)
+        return (total == 1 and len(rows) == 1 and rows[0]['id'] == state['row_after_create']['id']
+                and rows[0]['username'] == 'smokeuser1' and rows[0]['rating'] == 4
+                and rows[0]['text'] == 'First\nline'
+                and rows[0]['updated_at'] == state['entry']['review_updated_at']) or (rows, total)
+    run.verify('the public collection lists the written review', public_lists_text)
+
+    def my_ratings_fields():
+        rows, total = db.get_user_ratings(user_id, 0, 10)
+        return (total == 1 and rows[0]['rating'] == 4 and rows[0]['review_text'] == 'First\nline'
+                and rows[0]['review_updated_at'] == state['entry']['review_updated_at']
+                and rows[0]['review_hidden'] is False) or (rows, total)
+    run.verify('my ratings carry the review fields', my_ratings_fields)
+
+    def stars_only_update():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_updated_at = review_updated_at - interval '1 day' "
+                            "WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+        before = review_row(content_id, user_id)
+        db.rate(5, content_id, user_id)
+        after = review_row(content_id, user_id)
+        return (after['rating'] == 5 and after['review_text'] == before['review_text']
+                and after['review_updated_at'] == before['review_updated_at']
+                and after['review_hidden'] == before['review_hidden']
+                and after['created_at'] == before['created_at']) or (before, after)
+    run.verify('a stars-only update leaves the text, its date and the hold alone', stars_only_update)
+
+    def text_update():
+        before = review_row(content_id, user_id)
+        db.rate(4, content_id, user_id, review_text='Second')
+        after = review_row(content_id, user_id)
+        return (after['rating'] == 4 and after['review_text'] == 'Second'
+                and after['review_updated_at'] > before['review_updated_at']) or (before, after)
+    run.verify('changing the text replaces it and moves its date', text_update)
+
+    def repeat_text():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_updated_at = review_updated_at - interval '1 day' "
+                            "WHERE content_id = %s AND user_id = %s", (content_id, user_id))
+        before = review_row(content_id, user_id)
+        state['others'] = []
+        for username in ('smokeuserreview2', 'smokeuserreview3'):
+            state['others'].append(new_rater(username))
+        db.rate(5, content_id, state['others'][0], review_text='Other two')
+        db.rate(1, content_id, state['others'][1], review_text='Other three')
+        db.rate(4, content_id, user_id, review_text='Second')
+        after = review_row(content_id, user_id)
+        rows, total = db.get_public_reviews(content_id, 0, 10)
+        expected = [review_row(content_id, state['others'][1])['id'],
+                    review_row(content_id, state['others'][0])['id'], before['id']]
+        return (after['review_updated_at'] == before['review_updated_at'] and total == 3
+                and [row['id'] for row in rows] == expected) or (before, after, rows, total)
+    run.verify('submitting the same text keeps its date and its place', repeat_text)
+
+    def page_past_the_end():
+        with app.test_request_context(f'/item/{content_id}?page=3'):
+            rows, pages, redirect = helpers.paginate(
+                lambda offset, limit: db.get_public_reviews(content_id, offset, limit), per_page=2)
+        return (rows is None and pages is None and redirect is not None and redirect.status_code == 302
+                and 'page=2' in redirect.headers.get('Location', '')) or (rows, pages, redirect)
+    run.verify('a page past the end reports the total through paginate', page_past_the_end)
+
+    def clear_text():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "UPDATE ratings SET review_hidden = true WHERE content_id = %s AND user_id = %s",
+                    (content_id, user_id))
+        db.rate(4, content_id, user_id, review_text='Back again')
+        db.rate(4, content_id, user_id, review_text=None)
+        entry = db.get_rating_entry(content_id, user_id)
+        _, total = db.get_public_reviews(content_id, 0, 10)
+        return (entry['rating'] == 4 and entry['review_text'] is None and entry['review_updated_at'] is None
+                and entry['review_hidden'] is True and total == 2) or (entry, total)
+    run.verify('clearing removes the text and its date but keeps a hold', clear_text)
+
+    def blank_clears():
+        db.rate(4, content_id, user_id, review_text='Back again')
+        db.rate(4, content_id, user_id, review_text=' \r\n ')
+        entry = db.get_rating_entry(content_id, user_id)
+        return (entry['review_text'] is None and entry['review_updated_at'] is None
+                and entry['review_hidden'] is True) or entry
+    run.verify('whitespace-only text clears the review', blank_clears)
+
+    def delete_and_rate_again():
+        old_id = review_row(content_id, user_id)['id']
+        db.unrate(content_id, user_id)
+        gone = db.get_rating_entry(content_id, user_id) is None
+        _, total = db.get_public_reviews(content_id, 0, 10)
+        db.rate(1, content_id, user_id, review_text='Fresh')
+        fresh = db.get_rating_entry(content_id, user_id)
+        row = review_row(content_id, user_id)
+        return (gone and total == 2 and fresh['review_text'] == 'Fresh' and fresh['review_hidden'] is False
+                and fresh['review_updated_at'] is not None and row['id'] != old_id) or (gone, total, fresh)
+    run.verify('deleting removes the review and a later rating starts fresh', delete_and_rate_again)
+
+    db.unrate(content_id, user_id)
+    for other_id in state.get('others', []):
+        db.unrate(content_id, other_id)
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            execute(cursor, "DELETE FROM users WHERE id = %s", (other_id,))
+
+
 def bearer(token):
     return {'Authorization': f'Bearer {token}'}
 
@@ -2881,6 +3051,7 @@ def run_checks(ids):
 
     run_api_token_db_checks(run, ids)
     run_rating_timestamp_checks(run, ids)
+    run_review_storage_checks(run, ids)
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
     run_password_reset_checks(run)

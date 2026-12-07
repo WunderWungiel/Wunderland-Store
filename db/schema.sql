@@ -332,7 +332,12 @@ CREATE TABLE public.ratings (
     user_id integer NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT ratings_rating_check CHECK (((rating >= 1) AND (rating <= 5)))
+    review_text text,
+    review_updated_at timestamp with time zone,
+    review_hidden boolean DEFAULT false NOT NULL,
+    CONSTRAINT ratings_rating_check CHECK (((rating >= 1) AND (rating <= 5))),
+    CONSTRAINT ratings_review_pair_check CHECK (((review_text IS NULL) = (review_updated_at IS NULL))),
+    CONSTRAINT ratings_review_text_check CHECK (((review_text IS NULL) OR ((char_length(review_text) >= 1) AND (char_length(review_text) <= 2000))))
 );
 
 
@@ -881,6 +886,13 @@ CREATE INDEX password_resets_user_id_idx ON public.password_resets USING btree (
 --
 
 CREATE INDEX ratings_user_id_updated_at_idx ON public.ratings USING btree (user_id, updated_at DESC);
+
+
+--
+-- Name: ratings_public_reviews_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ratings_public_reviews_idx ON public.ratings USING btree (content_id, review_updated_at DESC, id DESC) WHERE (review_text IS NOT NULL);
 
 
 --
