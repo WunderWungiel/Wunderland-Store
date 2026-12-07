@@ -1,4 +1,4 @@
-"""Submissions: validation, naming, staging and publishing (docs/management-plan.md).
+"""Submissions: validation, naming, staging and publishing.
 
 No Flask views here, so the submit and admin blueprints, and later the JSON API,
 share one pipeline. Forms come in as Werkzeug MultiDicts (request.form, request.files).

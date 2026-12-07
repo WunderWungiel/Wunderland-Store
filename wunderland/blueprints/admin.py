@@ -457,7 +457,7 @@ def show(submission_id):
     return redirect(url_for('store.item', content_id=submission['content_id']))
 
 
-# Published content (docs/management-phase2.md)
+# Published content
 
 VISIBILITY_FILTERS = {'all': None, 'visible': True, 'hidden': False}
 
@@ -755,7 +755,7 @@ def moderate_review(content_id, review_id):
     return redirect(url_for('.content_reviews', content_id=content_id))
 
 
-# News (docs/management-phase4.md)
+# News
 
 @admin.route("/news")
 @admin_required

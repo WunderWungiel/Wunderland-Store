@@ -1,4 +1,4 @@
--- API tokens: the bearer tokens native clients log in with (docs/api-accounts-plan.md, 2.1).
+-- API tokens: the bearer tokens native clients log in with.
 -- Only the SHA-256 of a token is stored. A token expires 90 days after it was last used.
 -- Apply once to a database created from an older db/schema.sql:
 --   docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/migrations/004_api_tokens.sql

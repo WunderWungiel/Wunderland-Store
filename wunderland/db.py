@@ -1631,8 +1631,7 @@ def get_expired_submissions(days):
             return [row['id'] for row in cursor.fetchall()]
 
 
-# Admin log: one row per admin action, written in the transaction of the change it records
-# (docs/management-phase2.md, 3.7).
+# Admin log: one row per admin action, written in the transaction of the change it records.
 
 LOG_ACTIONS = (
     'approve', 'reject', 'reopen', 'show', 'hide', 'edit', 'replace', 'rename', 'repoint', 'remove', 'screenshots',

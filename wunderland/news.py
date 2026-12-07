@@ -1,4 +1,4 @@
-"""Writing news posts from the admin area (docs/management-phase4.md).
+"""Writing news posts from the admin area.
 
 No Flask views here, like editing.py: the admin blueprint calls it now, and the JSON API
 will later. A post is a `news` row plus a Markdown file under content/news/; each action

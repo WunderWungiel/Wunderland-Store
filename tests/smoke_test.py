@@ -1025,7 +1025,7 @@ def content_log_rows(content_id):
 
 
 def _run_editing_checks(run, ids, admin, user, content_id, content):
-    """/admin/content: the list, the edit page, metadata and visibility (docs/management-phase2.md)."""
+    """/admin/content: the list, the edit page, metadata and visibility."""
     edit = f'/admin/content/{content_id}'
     with app.test_client() as anonymous:
         run.check(anonymous, 'GET', '/admin/content', 302, location='/login?next=')
@@ -1116,7 +1116,7 @@ def no_temp_files(content):
 
 
 def _run_file_checks(run, ids, admin, content_id, content, link_only):
-    """The Files section: replace, rename, re-point, share, remove (docs/management-phase2.md, 3.2-3.5)."""
+    """The Files section: replace, rename, re-point, share, remove."""
     edit = f'/admin/content/{content_id}'
 
     def post(target, status, slot, contains=None, **fields):

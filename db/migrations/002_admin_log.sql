@@ -1,4 +1,4 @@
--- Admin log: one row per admin action on a submission or a published item (docs/management-phase2.md, 3.7).
+-- Admin log: one row per admin action on a submission or a published item.
 -- Apply once to a database created from an older db/schema.sql:
 --   docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/migrations/002_admin_log.sql
 

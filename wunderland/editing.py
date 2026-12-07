@@ -1,4 +1,4 @@
-"""Editing published content from the admin area (docs/management-phase2.md).
+"""Editing published content from the admin area.
 
 No Flask views here, like uploads.py: the admin blueprint calls it now, and the JSON
 API's PATCH /content/{id} will later. Every change runs in one transaction that locks
@@ -132,7 +132,7 @@ def ids_with_missing_files():
     return [row['id'] for row in db.get_content_names() if missing_files(row)]
 
 
-# File slots: replace, rename, re-point, remove (docs/management-phase2.md, 3.2-3.5)
+# File slots: replace, rename, re-point, remove
 
 DEFAULT_ICON = 'Store.png'
 SLOTS = {
@@ -505,7 +505,7 @@ def remove_file(content_id, slot, admin_id):
     return result if result is None or isinstance(result, tuple) else (result, None)
 
 
-# Screenshots: screenshots/<prefix><n>.jpg for n = 1..screenshot_count (docs/management-phase2.md, 3.5)
+# Screenshots: screenshots/<prefix><n>.jpg for n = 1..screenshot_count
 
 SCREENSHOT_ACTIONS = ('prefix', 'add', 'include', 'move', 'replace', 'remove')
 

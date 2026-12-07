@@ -1,4 +1,4 @@
--- Submissions: uploads waiting for review (docs/management-plan.md, section 3).
+-- Submissions: uploads waiting for review.
 -- Apply once to a database created from an older db/schema.sql:
 --   docker compose exec -T db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < db/migrations/001_submissions.sql
 
