@@ -7,7 +7,11 @@
                 <div class="view">
                     <div class="contentItem listHeader">
                         <h1>Reviews of <a href="{{ url_for('store.item', content_id=item['id']) }}">{{ item['title'] }}</a></h1>
+                        {% if review_id is not none %}
+                        <p><a href="{{ url_for('store.reviews', content_id=item['id']) }}" class="linkButton">All reviews</a></p>
+                        {% else %}
                         <p><a href="{{ url_for('store.item', content_id=item['id']) }}" class="linkButton">Back to the item</a></p>
+                        {% endif %}
                     </div>
 
                     <div class="reviewList">
@@ -22,7 +26,7 @@
                         {% endfor %}
                     </div>
 
-                    {% if pages.previous or pages.next %}
+                    {% if pages and (pages.previous or pages.next) %}
                     <p class="pagination">
                         {% if pages.previous %}<a href="{{ url_for('store.reviews', content_id=item['id'], page=pages.previous) }}">Previous</a>{% endif %}
                         {% if pages.next %}<a href="{{ url_for('store.reviews', content_id=item['id'], page=pages.next) }}">Next</a>{% endif %}

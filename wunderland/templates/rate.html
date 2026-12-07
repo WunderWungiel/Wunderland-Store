@@ -25,14 +25,19 @@
                                     <br/>
                                     <label for="review_text">Your review (optional, up to {{ max_review_length }} characters):</label>
                                     <textarea id="review_text" name="review_text" rows="6" cols="40">{{ review_text }}</textarea>
+                                    {% if entry and entry['review_hidden'] %}
+                                    <span class="hint">Hidden by a moderator. Edits stay hidden until a moderator restores your review.</span>
+                                    {% else %}
                                     <span class="hint">Plain text. Your username, stars, review text and the date the text was last edited become public when you save a review.</span>
+                                    {% endif %}
                                     <br/>
                                     <input type="submit" class="Btn" value="Save rating"/>
                                 </fieldset>
                             </form>
                             {% if entry %}
-                            <form action="{{ url_for('store.unrate', content_id=item['id']) }}" method="post" class="inline" onsubmit="return confirm('Remove your rating and review?');">
+                            <form action="{{ url_for('store.unrate', content_id=item['id']) }}" method="post" class="inline">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                <label class="forCheckbox"><input type="checkbox" name="confirm" value="1"/> Confirm removal</label>
                                 <input type="submit" class="Btn" value="Remove rating and review"/>
                             </form>
                             {% endif %}

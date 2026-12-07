@@ -64,28 +64,38 @@ def unrate(content_id):
     if not g.user:
         return redirect(url_for('auth.login'))
 
+    if request.form.get('confirm') != '1':
+        flash("Tick the confirmation box to remove your rating and review.", "danger")
+        return redirect(url_for('.rate', content_id=content_id))
+
     db.unrate(content_id, g.user['id'])
     return redirect(url_for('.item', content_id=content_id))
 
 
 @store.route("/content/<int:content_id>/reviews")
-def reviews(content_id):
+@store.route("/content/<int:content_id>/reviews/<int:review_id>")
+def reviews(content_id, review_id=None):
 
     item = db.get_item(content_id)
 
     if not item:
         abort(404)
 
-    reviews, pages, out_of_range = helpers.paginate(
-        lambda offset, limit: db.get_public_reviews(content_id, offset, limit))
-
-    if out_of_range:
-        return out_of_range
+    if review_id is None:
+        reviews, pages, out_of_range = helpers.paginate(
+            lambda offset, limit: db.get_public_reviews(content_id, offset, limit))
+        if out_of_range:
+            return out_of_range
+    else:
+        reviews, _ = db.get_public_reviews(content_id, 0, 1, review_id=review_id)
+        if not reviews:
+            abort(404)
+        pages = None
 
     for review in reviews:
         review['report_url'] = helpers.review_report_mailto(item, review['id'])
 
-    return render_template("reviews.html", item=item, reviews=reviews, pages=pages)
+    return render_template("reviews.html", item=item, reviews=reviews, pages=pages, review_id=review_id)
 
 
 @store.route("/item/<int:content_id>")

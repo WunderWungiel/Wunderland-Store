@@ -587,23 +587,27 @@ def get_user_ratings(user_id, offset, limit):
             for row in rows if row['content_id'] in by_id], rows[0]['total']
 
 
-def get_public_reviews(content_id, offset, limit):
+def get_public_reviews(content_id, offset, limit, *, review_id=None):
     """A page of an item's published reviews and their total, newest text edit first.
 
     Returns ([{'id', 'username', 'rating', 'text', 'updated_at'}], total). Hidden text and
     reviews of hidden items are left out; the row carries the public username only.
+    Pass a review ID to look up that review under the same visibility rules.
     """
+    review_filter = "AND ratings.id = %s" if review_id is not None else ""
+    params = (content_id,) if review_id is None else (content_id, review_id)
     with _cursor() as cursor:
-        cursor.execute("""
+        cursor.execute(f"""
             SELECT ratings.id, users.username, ratings.rating, ratings.review_text AS text,
                    ratings.review_updated_at AS updated_at, COUNT(*) OVER() AS total
             FROM ratings
             JOIN content ON content.id = ratings.content_id AND content.visible
             JOIN users ON users.id = ratings.user_id
             WHERE ratings.content_id = %s AND ratings.review_text IS NOT NULL AND NOT ratings.review_hidden
+            {review_filter}
             ORDER BY ratings.review_updated_at DESC, ratings.id DESC
             LIMIT %s OFFSET %s
-        """, (content_id, limit, offset))
+        """, (*params, limit, offset))
         rows = cursor.fetchall()
     if not rows:
         return [], 0

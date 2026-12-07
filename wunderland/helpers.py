@@ -99,7 +99,8 @@ def report_mailto(item):
 def review_report_mailto(item, review_id):
     """A mailto: link that starts a report of one written review to the legal contact address."""
     subject = f"Report: review {review_id} of item {item['id']}, {item['title']}"
-    body = (f"Review: {canonical_url_for('store.reviews', content_id=item['id'])}#review-{review_id}\n"
+    review_url = canonical_url_for('store.reviews', content_id=item['id'], review_id=review_id)
+    body = (f"Review: {review_url}#review-{review_id}\n"
             f"Item page: {canonical_url_for('store.item', content_id=item['id'])}\n\n"
             "What is wrong with it, and who you are (if you hold rights in it):\n")
     return f"mailto:{LEGAL['email']}?" + urlencode({'subject': subject, 'body': body}, quote_via=quote)

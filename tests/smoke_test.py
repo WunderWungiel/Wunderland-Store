@@ -31,8 +31,9 @@ import tempfile
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from unittest import mock
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from xml.etree import ElementTree as ET
 
 from flask import g
@@ -1749,7 +1750,7 @@ def run_web_review_checks(run, ids):
     # The editor prefills the stars and the text, and offers removal with a confirmation.
     db.rate(4, content_id, ids['user_id'], review_text='Original\nSecond')
     run.check(user, 'GET', rate_path, 200, contains=[
-        'value="4" checked="checked"', 'Original\nSecond', 'become public', 'Remove your rating and review?'])
+        'value="4" checked="checked"', 'Original\nSecond', 'become public', 'name="confirm"'])
 
     # A form without the text field leaves the written review alone.
     before = db.get_rating_entry(content_id, ids['user_id'])
@@ -1781,12 +1782,16 @@ def run_web_review_checks(run, ids):
     # No CSRF token: neither the save nor the removal touches the row.
     before = review_row(content_id, ids['user_id'])
     run.check(user, 'POST', rate_path, 302, data={'rating': '1', 'review_text': 'No token'})
-    run.check(user, 'POST', unrate_path, 302, data={})
+    run.check(user, 'POST', unrate_path, 302, data={'confirm': '1'})
     run.verify('a write without a CSRF token changes nothing', lambda: review_row(
         content_id, ids['user_id']) == before or review_row(content_id, ids['user_id']))
 
-    run.check(user, 'POST', unrate_path, 302, location=f'/item/{content_id}',
+    run.check(user, 'POST', unrate_path, 302, location=rate_path,
               data={'csrf_token': csrf_token(user)})
+    run.verify('removal without confirmation keeps the rating and review', lambda: review_row(
+        content_id, ids['user_id']) == before or review_row(content_id, ids['user_id']))
+    run.check(user, 'POST', unrate_path, 302, location=f'/item/{content_id}',
+              data={'confirm': '1', 'csrf_token': csrf_token(user)})
     run.verify('removing a rating deletes its stars and review', lambda: (
         db.get_rating_entry(content_id, ids['user_id']) is None
         and review_row(content_id, ids['user_id']) is None) or review_row(content_id, ids['user_id']))
@@ -1801,7 +1806,7 @@ def run_web_review_checks(run, ids):
         and db.get_rating_entry(content_id, other_id)['review_text'] == 'The second account wrote this')
         or (db.get_rating_entry(content_id, ids['user_id']), db.get_rating_entry(content_id, other_id)))
     run.check(other, 'POST', unrate_path, 302, location=f'/item/{content_id}',
-              data={'csrf_token': csrf_token(other)})
+              data={'confirm': '1', 'csrf_token': csrf_token(other)})
     run.verify("another account cannot delete the first account's review", lambda: (
         db.get_rating_entry(content_id, other_id) is None
         and db.get_rating_entry(content_id, ids['user_id'])['review_text'] == 'The first account keeps this')
@@ -1843,17 +1848,36 @@ def run_web_review_checks(run, ids):
         f'href="/item/{content_id}"', 'mailto:legal@example.com'], lacks='smokestaronly')
     run.check(anonymous, 'GET', f'/content/{content_id}/reviews?page=99', 302)
 
+    older_id = review_row(content_id, older)['id']
+    with mock.patch.dict(config, per_page=3):
+        page_two = run.check(anonymous, 'GET', f'/content/{content_id}/reviews?page=2', 200,
+                             contains='Oldest review text', lacks='Newest review text')
+
+        def report_target():
+            document = page_two.get_data(as_text=True)
+            mailto = unescape(re.search(r'href="(mailto:[^"]+)"', document)[1])
+            body = parse_qs(urlsplit(mailto).query)['body'][0]
+            link = urlsplit(body.splitlines()[0].removeprefix('Review: '))
+            response = anonymous.get(link.path + ('?' + link.query if link.query else ''))
+            return (response.status_code == 200 and f'id="{link.fragment}"' in response.get_data(as_text=True)
+                    and 'Oldest review text' in response.get_data(as_text=True)) or link.geturl()
+        run.verify('a report for a review on page two links directly to the review', report_target)
+
     # My ratings shows the text, the editor link and the moderation state.
     with db.pool.connection() as connection, connection.cursor() as cursor:
         execute(cursor, "UPDATE ratings SET review_hidden = true WHERE content_id = %s AND user_id = %s",
                 (content_id, older))
     run.check(user, 'GET', '/profile/ratings', 200,
               contains=['Oldest review text', 'Hidden by a moderator', rate_path])
+    run.check(user, 'GET', rate_path, 200,
+              contains=['Oldest review text', 'Hidden by a moderator', 'Edits stay hidden'], lacks='become public')
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews/{older_id}', 404, lacks='Oldest review text')
     with db.pool.connection() as connection, connection.cursor() as cursor:
         execute(cursor, "UPDATE ratings SET review_hidden = false WHERE content_id = %s AND user_id = %s",
                 (content_id, older))
 
     db.unrate(content_id, ids['user_id'])
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews/{older_id}', 404)
     db.unrate(content_id, other_id)
     with db.pool.connection() as connection, connection.cursor() as cursor:
         cursor.execute("DELETE FROM ratings WHERE content_id = %s AND user_id = ANY(%s)",
