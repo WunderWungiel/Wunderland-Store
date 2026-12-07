@@ -3341,7 +3341,8 @@ def run_checks(ids):
             f'/item/{content_id}</loc>', f'/content/{content_id}/images</loc>', f'/news/{news_id}</loc>',
             '/news</loc>', '/terms</loc>', '/privacy</loc>', '/copyright</loc>', '<lastmod>'],
                   lacks='/content/games</loc>')  # the seed data has no games
-        run.check(client, 'GET', '/static/css/style.css', 200)
+        run.check(client, 'GET', '/static/css/style.css', 200, contains=[
+            '.contentList tr.contentItem > .contentType:first-child', 'margin: 5px 5px 5px 0'])
         run.check(client, 'GET', f'/static/content/icons/{PREFIX}.png', 200, contains='PNG')
         # Phones choose the installer by Content-Type, so these must not depend on the host's /etc/mime.types.
         for extension, mime_type in [('sis', 'application/vnd.symbian.install'), ('sisx', 'x-epoc/x-sisx-app'),

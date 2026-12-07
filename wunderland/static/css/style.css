@@ -131,14 +131,15 @@ form.inline {
     margin: 0 0 2px;
 }
 
-/* "Nothing here" and the like, in place of an empty list's rows */
+/* "Nothing here" and the like, in place of an empty list's rows. The text cell below
+   supplies the left inset now, so the title keeps only its other margins. */
 .contentList .contentType .emptyTitle {
-    margin: 5px;
+    margin: 5px 5px 5px 0;
 }
 
-/* "No results found" under the search box keeps only the left inset */
+/* "No results found" under the search box: the text cell below supplies the left inset */
 .contentList .contentType .emptyTitle.afterSearch {
-    margin: 0 0 2px 5px;
+    margin: 0 0 2px;
 }
 
 .contentItem.noResults {
@@ -161,6 +162,12 @@ form.inline {
 /* The icon cell of a type that shows no icons, and of the news list */
 .contentItem .thumbnail.noIcon {
     width: 0;
+}
+
+/* A row whose text cell comes first still gets the icon cell's 5px left padding itself,
+   so forgetting the empty thumbnail cell can't put its text against the edge */
+.contentList tr.contentItem > .contentType:first-child {
+    padding-left: 5px;
 }
 
 tr.newsRow {
