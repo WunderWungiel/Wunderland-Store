@@ -3254,6 +3254,47 @@ def _run_news_admin_checks(run, ids, news, content, existing_id):
             admin, action='Save', title='Gone', text='Gone', updated_at='x'))
 
 
+def data_row_problems(body):
+    """(data_rows, problems): every contentList data row must start with a thumbnail cell.
+
+    Empty-state rows (emptyTitle) are skipped: the stylesheet insets their text cell itself.
+    """
+    rows, problems = 0, []
+    for row in re.finditer(rb'<tr class="[^"]*contentItem[^"]*">(.*?)</tr>', body, re.DOTALL):
+        cells = row.group(1)
+        if b'emptyTitle' in cells:
+            continue
+        rows += 1
+        if not cells.lstrip().startswith(b'<td class="thumbnail'):
+            problems.append(cells.lstrip()[:80].decode('utf-8', 'replace'))
+    return rows, problems
+
+
+def run_list_row_checks(run, ids):
+    """Every list page's data rows keep their thumbnail cell, the row's left inset."""
+    # My ratings needs a row: an upsert, so it also works if a rating already exists.
+    db.rate(4, ids['content_id'], ids['user_id'])
+    with app.test_client() as anonymous:
+        user, admin = app.test_client(), app.test_client()
+        login(run, user, USER_EMAIL, USER_PASSWORD)
+        login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+        pages = [('/home', anonymous), ('/news', anonymous), ('/content/apps', anonymous),
+                 ('/search?query=Smoke', anonymous), ('/submissions', user), ('/profile/ratings', user),
+                 ('/admin/submissions?status=all', admin), ('/admin/content', admin), ('/admin/news', admin)]
+        for path, client in pages:
+
+            def rows_start_with_thumbnail(path=path, client=client):
+                response = client.get(path)
+                if response.status_code != 200:
+                    return f'status {response.status_code}'
+                rows, problems = data_row_problems(response.get_data())
+                if not rows:
+                    return 'no data rows to check'
+                return True if not problems else '; '.join(problems)
+
+            run.verify(f'every data row on {path} starts with a thumbnail cell', rows_start_with_thumbnail)
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -3595,6 +3636,7 @@ def run_checks(ids):
     run_admin_review_checks(run, ids)
     run_submission_checks(run, ids)
     run_news_checks(run, ids)
+    run_list_row_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0
