@@ -76,7 +76,7 @@ Every change, and every review decision, is logged in the `admin_log` table and 
 
 ## Ratings and reviews
 
-Signed-in users rate an item from 1 to 5 stars and may add a written review of up to 2,000 characters. A rating on its own is anonymous: it only counts towards the item's average. Publishing text makes the author's username, stars, the text and the date of its last edit public, on the item page (newest three), at `/content/<id>/reviews` and through `GET /api/v1/content/<id>/reviews`. Each review has a **Report this review** link that starts an e-mail naming the item and the review; `docs/api.md` describes the JSON endpoints.
+Signed-in users rate an item from 1 to 5 stars and may add a written review of up to 2,000 characters. A star-only rating contributes anonymously to the item's average and star distribution. Publishing text makes the author's username, stars, the text and the date of its last edit public, on the item page (newest three), at `/content/<id>/reviews` and through `GET /api/v1/content/<id>/reviews`. Each review has a **Report this review** link that starts an e-mail naming the item and the review; `docs/api.md` describes the JSON endpoints.
 
 Admins moderate from **Moderate written reviews** on an item's edit page (`/admin/content/<id>/reviews`), where a review can be found by the ID in a report. **Hide** takes the text off the public pages and the API while the stars keep counting; **Restore** puts it back. The author always sees their own text, marked as hidden, and later edits stay hidden until an admin restores them. A form opened before the author edited the text is refused with 409 instead of overwriting the newer text. Every hide and restore is logged in `admin_log` with the review ID, not a copy of the text.
 
