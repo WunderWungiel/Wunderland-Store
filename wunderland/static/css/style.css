@@ -192,6 +192,26 @@ tr.newsRow {
     margin: 10px 5px;
 }
 
+/* Written reviews, on the item page and the reviews list */
+.writtenReview {
+    margin: 8px 0;
+    padding-top: 8px;
+    border-top: 1px solid #ddd;
+}
+
+.writtenReview .reviewMeta {
+    margin: 0 0 2px;
+    color: #666;
+}
+
+/* A long word or URL in a review must not push the page wider than the phone */
+.writtenReview .reviewText,
+.contentList .reviewText {
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
 /* ---- Submission and admin pages ---- */
 
 table.details {

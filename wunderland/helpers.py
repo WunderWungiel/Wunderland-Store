@@ -47,6 +47,7 @@ def _positive_arg(name):
 # other arg (sort, order, query, junk), is left out of its canonical URL.
 CANONICAL_ARGS = {
     'store.content': ('category_id', 'page'),
+    'store.reviews': ('page',),
     'store.root': ('page',),
     'store.news_list': ('page',),
 }
@@ -91,6 +92,15 @@ def report_mailto(item):
     """A mailto: link that starts a report of a published item to the legal contact address."""
     subject = f"Report: item {item['id']}, {item['title']}"
     body = (f"Item page: {canonical_url_for('store.item', content_id=item['id'])}\n\n"
+            "What is wrong with it, and who you are (if you hold rights in it):\n")
+    return f"mailto:{LEGAL['email']}?" + urlencode({'subject': subject, 'body': body}, quote_via=quote)
+
+
+def review_report_mailto(item, review_id):
+    """A mailto: link that starts a report of one written review to the legal contact address."""
+    subject = f"Report: review {review_id} of item {item['id']}, {item['title']}"
+    body = (f"Review: {canonical_url_for('store.reviews', content_id=item['id'])}#review-{review_id}\n"
+            f"Item page: {canonical_url_for('store.item', content_id=item['id'])}\n\n"
             "What is wrong with it, and who you are (if you hold rights in it):\n")
     return f"mailto:{LEGAL['email']}?" + urlencode({'subject': subject, 'body': body}, quote_via=quote)
 

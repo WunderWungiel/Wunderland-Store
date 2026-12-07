@@ -9,20 +9,33 @@
                 <div class="view">
                     <div class="contentItem">
                         <h1>Rate {{ item['title'] }}</h1>
+                        {% if error %}
+                        <div class="alert alert-danger">{{ error }}</div>
+                        {% endif %}
                         <div id="rateField">
                             <form action="{{ url_for('store.rate', content_id=item['id']) }}" method="post" id="rateForm">
                                 <fieldset>
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
                                     {% for n in range(1, 6) %}
                                     <label>
-                                        <input type="radio" name="rating" value="{{ n }}"/>
+                                        <input type="radio" name="rating" value="{{ n }}"{% if n == selected_rating %} checked="checked"{% endif %}/>
                                         {{ n }} star{% if n > 1 %}s{% endif %}
                                     </label>
                                     {% endfor %}
                                     <br/>
-                                    <input type="submit" class="Btn" value="Rate"/>
+                                    <label for="review_text">Your review (optional, up to {{ max_review_length }} characters):</label>
+                                    <textarea id="review_text" name="review_text" rows="6" cols="40">{{ review_text }}</textarea>
+                                    <span class="hint">Plain text. Your username, stars, review text and the date the text was last edited become public when you save a review.</span>
+                                    <br/>
+                                    <input type="submit" class="Btn" value="Save rating"/>
                                 </fieldset>
                             </form>
+                            {% if entry %}
+                            <form action="{{ url_for('store.unrate', content_id=item['id']) }}" method="post" class="inline" onsubmit="return confirm('Remove your rating and review?');">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+                                <input type="submit" class="Btn" value="Remove rating and review"/>
+                            </form>
+                            {% endif %}
                         </div>
                     </div>
 

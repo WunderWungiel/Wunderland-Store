@@ -106,6 +106,20 @@
                         </div>
                         {% endif %}
 
+                        {% if not preview and item['visible'] and reviews %}
+                        <div class="writtenReviews reviewSection">
+                            <h3>Reviews ({{ review_total }})</h3>
+                            {% for review in reviews %}
+                            <div class="writtenReview" id="review-{{ review['id'] }}">
+                                <p class="reviewMeta"><b>{{ review['username'] }}</b> · {{ review['rating'] }} star{% if review['rating'] != 1 %}s{% endif %} · {{ review['updated_at'].strftime('%Y-%m-%d') }}</p>
+                                <div class="reviewText">{{ review['text']|nl2br }}</div>
+                                <p class="reportReview"><a href="{{ review['report_url'] }}">Report this review</a></p>
+                            </div>
+                            {% endfor %}
+                            <p><a href="{{ url_for('store.reviews', content_id=item['id']) }}">All {{ review_total }} review{% if review_total != 1 %}s{% endif %}</a></p>
+                        </div>
+                        {% endif %}
+
                         {% if item['addon_text'] %}
                         <div class="addon">
                             Extra file: {{ item['addon_text']|nl2br }}

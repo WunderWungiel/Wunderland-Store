@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Reviews of {{ item['title'] }} • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem listHeader">
+                        <h1>Reviews of <a href="{{ url_for('store.item', content_id=item['id']) }}">{{ item['title'] }}</a></h1>
+                        <p><a href="{{ url_for('store.item', content_id=item['id']) }}" class="linkButton">Back to the item</a></p>
+                    </div>
+
+                    <div class="reviewList">
+                        {% for review in reviews %}
+                        <div class="writtenReview" id="review-{{ review['id'] }}">
+                            <p class="reviewMeta"><b>{{ review['username'] }}</b> · {{ review['rating'] }} star{% if review['rating'] != 1 %}s{% endif %} · {{ review['updated_at'].strftime('%Y-%m-%d') }}</p>
+                            <div class="reviewText">{{ review['text']|nl2br }}</div>
+                            <p class="reportReview"><a href="{{ review['report_url'] }}">Report this review</a></p>
+                        </div>
+                        {% else %}
+                        <p class="emptyTitle">No reviews yet.</p>
+                        {% endfor %}
+                    </div>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('store.reviews', content_id=item['id'], page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('store.reviews', content_id=item['id'], page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="homeLink">
+                        <a href="{{ url_for('store.root') }}">Home</a>
+                    </div>
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

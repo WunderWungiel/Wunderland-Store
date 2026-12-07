@@ -19,6 +19,7 @@
                         <h1>Email: {{ g.user['email'] }}</h1>
 
                         <p><a href="{{ url_for('submit.submissions') }}" class="linkButton">My submissions</a>
+                        <a href="{{ url_for('auth.ratings') }}" class="linkButton">My ratings</a>
                         <a href="{{ url_for('submit.upload') }}" class="linkButton">Upload content</a></p>
 
                         <h1><b>Change password:</b></h1>

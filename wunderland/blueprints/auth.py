@@ -192,6 +192,20 @@ def profile():
     return render_template("auth/profile.html")
 
 
+@auth.route("/profile/ratings")
+def ratings():
+    if not g.user:
+        return redirect(url_for('.login'))
+
+    ratings, pages, out_of_range = helpers.paginate(
+        lambda offset, limit: db.get_user_ratings(g.user['id'], offset, limit))
+
+    if out_of_range:
+        return out_of_range
+
+    return render_template("auth/ratings.html", ratings=ratings, pages=pages)
+
+
 @auth.route("/logout")
 def logout():
     if not g.user:

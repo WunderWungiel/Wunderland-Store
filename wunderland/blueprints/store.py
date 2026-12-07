@@ -7,12 +7,54 @@ from flask import Blueprint, Response, abort, g, request, session, flash, redire
 from .. import db, helpers
 from ..access import is_admin
 from ..config import config
+from ..reviews import MAX_REVIEW_LENGTH
 
 store = Blueprint('store', __name__)
 
 
 @store.route("/content/<int:content_id>/rate", methods=['GET', 'POST'])
 def rate(content_id):
+
+    # Only a visible item can be rated, also by an admin looking at a hidden one.
+    item = db.get_item(content_id)
+
+    if not item:
+        abort(404)
+
+    if not g.user:
+        return redirect(url_for('auth.login'))
+
+    entry = db.get_rating_entry(content_id, g.user['id'])
+
+    if request.method == 'GET':
+        return render_template("rate.html", item=item, entry=entry,
+                               selected_rating=entry['rating'] if entry else 0,
+                               review_text=(entry['review_text'] if entry else '') or '',
+                               max_review_length=MAX_REVIEW_LENGTH)
+
+    rating = request.form.get('rating', type=int)
+    # A form without the field (an older one) leaves the written review alone.
+    keep = 'review_text' not in request.form
+    text = ((entry['review_text'] if entry else '') or '') if keep else request.form.get('review_text', '')
+    error = None
+
+    if rating is None or not 1 <= rating <= 5:
+        error = "Pick a rating from 1 to 5 stars."
+    else:
+        try:
+            db.rate(rating, content_id=content_id, user_id=g.user['id'],
+                    **({} if keep else {'review_text': text}))
+        except ValueError as invalid:
+            error = f"Your review was not saved: {invalid}."
+        else:
+            return redirect(url_for('.item', content_id=content_id))
+
+    return render_template("rate.html", item=item, entry=entry, selected_rating=rating or 0,
+                           review_text=text, error=error, max_review_length=MAX_REVIEW_LENGTH), 400
+
+
+@store.route("/content/<int:content_id>/unrate", methods=['POST'])
+def unrate(content_id):
 
     item = db.get_item(content_id)
 
@@ -22,15 +64,28 @@ def rate(content_id):
     if not g.user:
         return redirect(url_for('auth.login'))
 
-    if request.method == 'GET':
-        return render_template("rate.html", item=item)
-
-    rating = request.form.get('rating', type=int)
-    if rating is None or not 1 <= rating <= 5:
-        return redirect(url_for('.item', content_id=content_id))
-
-    db.rate(rating, content_id=content_id, user_id=g.user['id'])
+    db.unrate(content_id, g.user['id'])
     return redirect(url_for('.item', content_id=content_id))
+
+
+@store.route("/content/<int:content_id>/reviews")
+def reviews(content_id):
+
+    item = db.get_item(content_id)
+
+    if not item:
+        abort(404)
+
+    reviews, pages, out_of_range = helpers.paginate(
+        lambda offset, limit: db.get_public_reviews(content_id, offset, limit))
+
+    if out_of_range:
+        return out_of_range
+
+    for review in reviews:
+        review['report_url'] = helpers.review_report_mailto(item, review['id'])
+
+    return render_template("reviews.html", item=item, reviews=reviews, pages=pages)
 
 
 @store.route("/item/<int:content_id>")
@@ -49,6 +104,13 @@ def item(content_id):
     helpers.add_page_urls(item)
     item['report_url'] = helpers.report_mailto(item)
 
+    # Public reviews only on a visible item, and only the newest three on this page.
+    reviews, review_total = [], 0
+    if item['visible']:
+        reviews, review_total = db.get_public_reviews(content_id, 0, 3)
+        for review in reviews:
+            review['report_url'] = helpers.review_report_mailto(item, review['id'])
+
     platform_id = session.get('platform_id')
     recommended, _ = db.get_content(
         content_type_id=item['category']['type_id'],
@@ -66,7 +128,8 @@ def item(content_id):
     )
 
     open_update = db.get_open_update(g.user['id'], content_id) if g.user and item['visible'] else None
-    return render_template("item.html", item=item, recommended=recommended, open_update=open_update)
+    return render_template("item.html", item=item, recommended=recommended, open_update=open_update,
+                           reviews=reviews, review_total=review_total)
 
 
 @store.route("/content/<int:content_id>/images")

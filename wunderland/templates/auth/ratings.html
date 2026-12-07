@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% set noindex = true %}
+
+{% set account_page = true %}
+
+{% set profile_page = true %}
+
+{% block title %}My ratings • Wunderland Store{% endblock %}
+
+{% block content %}
+            <div id="views">
+                <div class="view">
+                    <div class="contentItem listHeader">
+                        <h1>My ratings</h1>
+                        <p><a href="{{ url_for('auth.profile') }}" class="linkButton">Back to profile</a></p>
+                    </div>
+
+                    <table class="contentList" cellspacing="0" width="100%">
+                        {% for entry in ratings %}
+                        <tr class="{{ loop.cycle('contentItem alt', 'contentItem') }}">
+                            <td class="contentType">
+                                <h2 class="title">
+                                    <a href="{{ url_for('store.item', content_id=entry['item']['id']) }}">{{ entry['item']['title'] }}</a>
+                                </h2>
+                                <div class="rating">
+                                    {% for i in range(entry['rating']) %}
+                                    <img src="{{ url_for('static', filename='img/star_p.png') }}" alt="{{ i+1 }} star"/>
+                                    {% endfor %}
+                                    {% for i in range(entry['rating'], 5) %}
+                                    <img src="{{ url_for('static', filename='img/star_g.png') }}" alt="{{ i+1 }} star"/>
+                                    {% endfor %}
+                                </div>
+                                {% if entry['review_text'] %}
+                                <div class="reviewText">{{ entry['review_text']|nl2br }}</div>
+                                {% if entry['review_hidden'] %}
+                                <p class="missing">Hidden by a moderator: only you and admins can see this review.</p>
+                                {% endif %}
+                                {% else %}
+                                <p class="hint">Stars only</p>
+                                {% endif %}
+                                <p><a href="{{ url_for('store.rate', content_id=entry['item']['id']) }}">Edit rating{% if entry['review_text'] %} and review{% endif %}</a></p>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr class="contentItem">
+                            <td class="contentType">
+                                <h2 class="title emptyTitle">No ratings yet</h2>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </table>
+
+                    {% if pages.previous or pages.next %}
+                    <p class="pagination">
+                        {% if pages.previous %}<a href="{{ url_for('auth.ratings', page=pages.previous) }}">Previous</a>{% endif %}
+                        {% if pages.next %}<a href="{{ url_for('auth.ratings', page=pages.next) }}">Next</a>{% endif %}
+                    </p>
+                    {% endif %}
+
+                    <div class="beacon"></div>
+                </div>
+            </div>
+{% endblock %}

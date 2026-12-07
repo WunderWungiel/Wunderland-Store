@@ -924,7 +924,7 @@ def _run_admin_checks(run, ids, staging, content, user):
         'Smoke Publish Refused', 'Preview of a submission', 'noindex', 'Smoke Uploader',
         f"/submissions/{refused['id']}/files/{refused['files']['icon']['id']}",
         f"/submissions/{refused['id']}/files/{refused['files']['file']['id']}",
-        f'{preview}/images', 'Screenshots (2)'], lacks=['/rate', 'og:url'])
+        f'{preview}/images', 'Screenshots (2)'], lacks=['/rate', 'og:url', 'reviewSection'])
     run.check(admin, 'GET', f'{preview}/images', 200, contains=[
         f"/submissions/{refused['id']}/files/{refused['files']['screenshots'][0]['id']}", f'href="{preview}"'])
     run.check(admin, 'GET', f'/admin/submissions/{submission_id}/preview', 302, location=f'/item/{content_id}')
@@ -1708,6 +1708,159 @@ def run_review_storage_checks(run, ids):
         db.unrate(content_id, other_id)
         with db.pool.connection() as connection, connection.cursor() as cursor:
             execute(cursor, "DELETE FROM users WHERE id = %s", (other_id,))
+
+
+def run_web_review_checks(run, ids):
+    """The web review editor, /unrate, My ratings and the public review pages."""
+    content_id, hidden_id = ids['content_id'], ids['hidden_id']
+    user, other, admin = app.test_client(), app.test_client(), app.test_client()
+    anonymous = app.test_client()
+    rate_path = f'/content/{content_id}/rate'
+    unrate_path = f'/content/{content_id}/unrate'
+
+    def content_rating_count():
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            return execute(cursor, "SELECT COUNT(*) AS n FROM ratings WHERE content_id = %s",
+                           (content_id,))['n']
+
+    before_anonymous = content_rating_count()
+    run.check(anonymous, 'GET', rate_path, 302, location='/login')
+    run.check(anonymous, 'GET', '/profile/ratings', 302, location='/login')
+    anonymous.get('/login')
+    run.check(anonymous, 'POST', rate_path, 302, location='/login',
+              data={'rating': '4', 'review_text': 'Anonymous', 'csrf_token': csrf_token(anonymous)})
+    run.check(anonymous, 'POST', unrate_path, 302, location='/login',
+              data={'csrf_token': csrf_token(anonymous)})
+    run.verify('anonymous visitors cannot write a review',
+               lambda: content_rating_count() == before_anonymous or (before_anonymous, content_rating_count()))
+
+    login(run, user, USER_EMAIL, USER_PASSWORD)
+    login(run, other, OTHER_EMAIL, USER_PASSWORD)
+    login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        other_id = execute(cursor, "SELECT id FROM users WHERE email = %s", (OTHER_EMAIL,))['id']
+
+    # A rating made before reviews existed still shows up, without public text.
+    db.rate(3, content_id, ids['user_id'])
+    run.check(user, 'GET', '/profile/ratings', 200,
+              contains=[TITLE, '3 star', 'Stars only', rate_path], lacks='Hidden by a moderator')
+    run.check(user, 'GET', '/profile', 200, contains='/profile/ratings')
+
+    # The editor prefills the stars and the text, and offers removal with a confirmation.
+    db.rate(4, content_id, ids['user_id'], review_text='Original\nSecond')
+    run.check(user, 'GET', rate_path, 200, contains=[
+        'value="4" checked="checked"', 'Original\nSecond', 'become public', 'Remove your rating and review?'])
+
+    # A form without the text field leaves the written review alone.
+    before = db.get_rating_entry(content_id, ids['user_id'])
+    run.check(user, 'POST', rate_path, 302, location=f'/item/{content_id}',
+              data={'rating': '5', 'csrf_token': csrf_token(user)})
+    after = db.get_rating_entry(content_id, ids['user_id'])
+    run.verify('a form without a review field preserves the text', lambda: (
+        after['rating'] == 5 and after['review_text'] == 'Original\nSecond'
+        and after['review_updated_at'] == before['review_updated_at']
+        and after['review_hidden'] == before['review_hidden']) or (before, after))
+
+    run.check(user, 'POST', rate_path, 302, location=f'/item/{content_id}',
+              data={'rating': '2', 'review_text': 'Edited\ntext', 'csrf_token': csrf_token(user)})
+    run.verify('the editor replaces the text', lambda: (
+        db.get_rating_entry(content_id, ids['user_id'])['rating'] == 2
+        and db.get_rating_entry(content_id, ids['user_id'])['review_text'] == 'Edited\ntext')
+        or db.get_rating_entry(content_id, ids['user_id']))
+
+    # Invalid input comes back as 400 with the submitted text still in the form.
+    run.check(user, 'POST', rate_path, 400, contains=['Pick a rating', 'Edited\ntext'],
+              data={'rating': '9', 'csrf_token': csrf_token(user)})
+    run.check(user, 'POST', rate_path, 400, contains='longer than 2000',
+              data={'rating': '3', 'review_text': 'x' * 2001, 'csrf_token': csrf_token(user)})
+    run.verify('a refused form changes nothing', lambda: (
+        db.get_rating_entry(content_id, ids['user_id'])['rating'] == 2
+        and db.get_rating_entry(content_id, ids['user_id'])['review_text'] == 'Edited\ntext')
+        or db.get_rating_entry(content_id, ids['user_id']))
+
+    # No CSRF token: neither the save nor the removal touches the row.
+    before = review_row(content_id, ids['user_id'])
+    run.check(user, 'POST', rate_path, 302, data={'rating': '1', 'review_text': 'No token'})
+    run.check(user, 'POST', unrate_path, 302, data={})
+    run.verify('a write without a CSRF token changes nothing', lambda: review_row(
+        content_id, ids['user_id']) == before or review_row(content_id, ids['user_id']))
+
+    run.check(user, 'POST', unrate_path, 302, location=f'/item/{content_id}',
+              data={'csrf_token': csrf_token(user)})
+    run.verify('removing a rating deletes its stars and review', lambda: (
+        db.get_rating_entry(content_id, ids['user_id']) is None
+        and review_row(content_id, ids['user_id']) is None) or review_row(content_id, ids['user_id']))
+
+    # Another account edits only its own rating, never the first account's review.
+    db.rate(5, content_id, ids['user_id'], review_text='The first account keeps this')
+    run.check(other, 'GET', rate_path, 200, lacks='The first account keeps this')
+    run.check(other, 'POST', rate_path, 302, location=f'/item/{content_id}',
+              data={'rating': '1', 'review_text': 'The second account wrote this', 'csrf_token': csrf_token(other)})
+    run.verify("another account cannot edit the first account's review", lambda: (
+        db.get_rating_entry(content_id, ids['user_id'])['review_text'] == 'The first account keeps this'
+        and db.get_rating_entry(content_id, other_id)['review_text'] == 'The second account wrote this')
+        or (db.get_rating_entry(content_id, ids['user_id']), db.get_rating_entry(content_id, other_id)))
+    run.check(other, 'POST', unrate_path, 302, location=f'/item/{content_id}',
+              data={'csrf_token': csrf_token(other)})
+    run.verify("another account cannot delete the first account's review", lambda: (
+        db.get_rating_entry(content_id, other_id) is None
+        and db.get_rating_entry(content_id, ids['user_id'])['review_text'] == 'The first account keeps this')
+        or (db.get_rating_entry(content_id, other_id), db.get_rating_entry(content_id, ids['user_id'])))
+
+    # A hidden item cannot be rated or listed; its admin page has no public review section.
+    run.check(user, 'GET', f'/content/{hidden_id}/rate', 404)
+    run.check(user, 'POST', f'/content/{hidden_id}/rate', 404,
+              data={'rating': '4', 'csrf_token': csrf_token(user)})
+    run.check(user, 'POST', f'/content/{hidden_id}/unrate', 404, data={'csrf_token': csrf_token(user)})
+    run.check(user, 'GET', f'/content/{hidden_id}/reviews', 404)
+    run.check(admin, 'GET', f'/item/{hidden_id}', 200, lacks='reviewSection')
+    run.verify('a hidden item cannot be rated', lambda: (
+        db.get_rating_entry(hidden_id, ids['user_id']) is None) or db.get_rating_entry(hidden_id, ids['user_id']))
+
+    # Public reviews: newest first, three on the item page, escaped, and without star-only authors.
+    older = ids['user_id']
+    newer = new_rater('smokereviewer-newer')
+    markup = new_rater('smokereviewer-markup')
+    newest = new_rater('smokereviewer-newest')
+    star_only = new_rater('smokestaronly')
+    db.rate(5, content_id, older, review_text='Oldest review text')
+    db.rate(4, content_id, newer, review_text='Newer review text')
+    db.rate(3, content_id, markup, review_text='<b>Bold</b>\nLine two')
+    db.rate(2, content_id, newest, review_text='Newest review text')
+    db.rate(1, content_id, star_only)
+
+    item_page = run.check(anonymous, 'GET', f'/item/{content_id}', 200, contains=[
+        'reviewSection', 'Newest review text', 'Newer review text', '&lt;b&gt;Bold&lt;/b&gt;<br/>Line two',
+        f'href="/content/{content_id}/reviews"', 'mailto:legal@example.com'],
+        lacks=['Oldest review text', 'smokestaronly'])
+    newest_id = review_row(content_id, newest)['id']
+    run.verify('a review report link names the item and the review', lambda: (
+        f'review%20{newest_id}%20of%20item%20{content_id}'.encode() in item_page.get_data())
+        or item_page.get_data()[-500:])
+
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews', 200, contains=[
+        TITLE, 'Oldest review text', 'Newest review text', '&lt;b&gt;Bold&lt;/b&gt;<br/>Line two',
+        f'href="/item/{content_id}"', 'mailto:legal@example.com'], lacks='smokestaronly')
+    run.check(anonymous, 'GET', f'/content/{content_id}/reviews?page=99', 302)
+
+    # My ratings shows the text, the editor link and the moderation state.
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE ratings SET review_hidden = true WHERE content_id = %s AND user_id = %s",
+                (content_id, older))
+    run.check(user, 'GET', '/profile/ratings', 200,
+              contains=['Oldest review text', 'Hidden by a moderator', rate_path])
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        execute(cursor, "UPDATE ratings SET review_hidden = false WHERE content_id = %s AND user_id = %s",
+                (content_id, older))
+
+    db.unrate(content_id, ids['user_id'])
+    db.unrate(content_id, other_id)
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("DELETE FROM ratings WHERE content_id = %s AND user_id = ANY(%s)",
+                       (content_id, [newer, markup, newest, star_only]))
+        cursor.execute("DELETE FROM users WHERE id = ANY(%s)", ([newer, markup, newest, star_only],))
+
+    run.check(user, 'GET', '/profile/ratings', 200, contains=['No ratings yet', 'noindex'])
 
 
 def bearer(token):
@@ -3052,6 +3205,7 @@ def run_checks(ids):
     run_api_token_db_checks(run, ids)
     run_rating_timestamp_checks(run, ids)
     run_review_storage_checks(run, ids)
+    run_web_review_checks(run, ids)
     run_api_plumbing_checks(run, ids)
     run_registration_checks(run)
     run_password_reset_checks(run)
