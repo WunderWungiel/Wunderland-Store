@@ -77,6 +77,7 @@ app.wsgi_app = ProxyFix(
 atexit.register(db.pool.close)
 
 app.cli.add_command(cli.clean)
+app.cli.add_command(cli.search_index_group)
 
 
 # Uploaded files live outside the package but keep their old /static/content/ URLs,

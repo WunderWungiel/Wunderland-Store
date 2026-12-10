@@ -8,6 +8,7 @@ from functools import lru_cache
 from datetime import datetime, timezone, timedelta
 
 import bcrypt
+import psycopg
 from markdown import markdown
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -968,6 +969,35 @@ def get_search_row_batch(after_id, limit):
                        (int(after_id or 0), int(limit)))
         return cursor.fetchall()
 
+
+
+def get_search_queue_status():
+    """How many items wait for the index, and the age in seconds of the oldest entry (None when empty)."""
+    with _cursor() as cursor:
+        cursor.execute("""
+            SELECT count(*) AS queued, EXTRACT(EPOCH FROM now() - min(queued_at))::float AS oldest_queued_seconds
+            FROM search_queue
+        """)
+        return cursor.fetchone()
+
+
+# The session advisory lock that lets one index writer (the worker or a rebuild) run at a time.
+SEARCH_WRITER_LOCK = 0x5755_4E44_5345_4152  # an arbitrary constant key
+
+
+def connect_search_writer():
+    """A connection of its own for the writer lock: outside the pool, so the session holding the
+    lock is the one that releases it, and in autocommit, so it never holds a transaction open."""
+    return psycopg.connect(**DATABASE, connect_timeout=5, autocommit=True, row_factory=dict_row)
+
+
+def try_search_writer_lock(connection):
+    """Take the writer lock on connection if it's free; returns whether it was taken."""
+    return connection.execute("SELECT pg_try_advisory_lock(%s) AS taken", (SEARCH_WRITER_LOCK,)).fetchone()['taken']
+
+
+def release_search_writer_lock(connection):
+    connection.execute("SELECT pg_advisory_unlock(%s)", (SEARCH_WRITER_LOCK,))
 
 # Writing news (wunderland/news.py)
 

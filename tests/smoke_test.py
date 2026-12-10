@@ -23,6 +23,7 @@ import hashlib
 import importlib
 import io
 import json
+import logging
 import os
 import re
 import subprocess
@@ -30,6 +31,7 @@ import sys
 import tempfile
 import time
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from html import unescape
 from unittest import mock
@@ -38,10 +40,11 @@ from xml.etree import ElementTree as ET
 
 from flask import g
 from markupsafe import escape
+from psycopg import OperationalError
 from psycopg.errors import LockNotAvailable
 from werkzeug.exceptions import HTTPException
 
-from wunderland import cli, db, editing, helpers
+from wunderland import cli, db, editing, helpers, search, search_index
 from wunderland.app import app
 from wunderland.config import CONTENT_DIR, config
 
@@ -3436,6 +3439,423 @@ def run_search_queue_checks(run, ids):
     drain()
 
 
+class FakeEngine:
+    """A Meilisearch stand-in with MeiliClient's write, task and existence calls.
+
+    A task runs when it is first polled after `delay` polls; `fail` maps an operation to the
+    error code its tasks fail with, `hang` keeps every task processing, `on_poll` runs once
+    at the next poll, and `reachable=False` makes every call a connection error.
+    """
+
+    def __init__(self, exists=True):
+        self.exists = exists
+        self.documents = {}
+        self.settings = None
+        self.tasks = {}
+        self.calls = []
+        self.delay = 0
+        self.fail = {}
+        self.hang = False
+        self.on_poll = None
+        self.reachable = True
+        self.missing_rejects_writes = True
+
+    def _call(self, operation):
+        if not self.reachable:
+            raise search.SearchUnavailable('connection')
+        self.calls.append(operation)
+
+    def _enqueue(self, operation, apply):
+        task_id = len(self.tasks)
+        self.tasks[task_id] = {'operation': operation, 'apply': apply, 'polls': 0, 'result': None}
+        return task_id
+
+    def _write(self, operation, apply):
+        self._call(operation)
+        if not self.exists and self.missing_rejects_writes:
+            raise search.SearchUnavailable('index_not_found', 404)
+
+        def checked():
+            if not self.exists:
+                raise LookupError
+            apply()
+        return self._enqueue(operation, checked)
+
+    def replace_documents(self, documents):
+        documents = list(documents)
+        return self._write('replace', lambda: self.documents.update((d['id'], d) for d in documents))
+
+    def delete_documents(self, content_ids):
+        content_ids = list(content_ids)
+        return self._write('delete', lambda: [self.documents.pop(i, None) for i in content_ids])
+
+    def set_settings(self, settings):
+        return self._write('settings', lambda: setattr(self, 'settings', settings))
+
+    def create_index(self):
+        self._call('create_index')
+
+        def create():
+            if self.exists:
+                raise LookupError
+            self.exists, self.documents, self.settings = True, {}, None
+        return self._enqueue('create_index', create)
+
+    def delete_index(self):
+        self._call('delete_index')
+        return self._enqueue('delete_index', lambda: setattr(self, 'exists', False))
+
+    def index_exists(self):
+        self._call('index_exists')
+        return self.exists
+
+    def get_task(self, task_id):
+        self._call('get_task')
+        task = self.tasks[task_id]
+        task['polls'] += 1
+        if self.on_poll:
+            callback, self.on_poll = self.on_poll, None
+            callback()
+        if task['result'] is None:
+            if self.hang or task['polls'] <= self.delay:
+                return {'uid': task_id, 'status': 'processing'}
+            code = self.fail.get(task['operation'])
+            if code is None:
+                try:
+                    task['apply']()
+                except LookupError:
+                    code = 'index_not_found'
+            task['result'] = {'status': 'failed', 'error': {'code': code, 'message': 'no'}} if code \
+                else {'status': 'succeeded', 'error': None}
+        return {'uid': task_id, **task['result']}
+
+
+class FakeTime:
+    def __init__(self):
+        self.now = 1000.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def advisory_locks():
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory'")['n']
+
+
+def raises(call, kind, code=None):
+    """True if call raises kind (with that code, if given), else what happened."""
+    try:
+        result = call()
+    except kind as error:
+        return code is None or getattr(error, 'code', None) == code or f"code {getattr(error, 'code', None)!r}"
+    except Exception as error:
+        return f"raised {error!r}"
+    return f"returned {result!r}"
+
+
+def public_ids():
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM content WHERE visible ORDER BY id")
+        return {row['id'] for row in cursor.fetchall()}
+
+
+def run_search_index_checks(run, ids):
+    """The index writers: the worker's batches, rebuilds, the writer lock, status and the CLI."""
+    clock = FakeTime()
+    patches = [mock.patch.object(search_index, '_clock', clock.clock),
+               mock.patch.object(search_index, '_sleep', clock.sleep)]
+    for patch in patches:
+        patch.start()
+    created = []
+    try:
+        _run_search_index_checks(run, ids, clock, created)
+    finally:
+        for patch in patches:
+            patch.stop()
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM content WHERE id = ANY(%s)", (created,))
+        db.acknowledge_search_queue(db.get_search_queue(1000))
+        db.set_search_index_ready(False)
+
+
+def _run_search_index_checks(run, ids, clock, created):
+    def write(query, params=()):
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, params)
+
+    def new_item(title):
+        content_id = db.upload(title, ids['category_id'], 'Index Publisher', '1.0', 'Store.png', None, 0,
+                               file=f"{PREFIX}.sis", description='Indexed *text*')['id']
+        created.append(content_id)
+        return content_id
+
+    def retitle(content_id, title):
+        write("UPDATE content SET title = %s WHERE id = %s", (title, content_id))
+
+    def indexed_title(engine, content_id):
+        document = engine.documents.get(content_id)
+        return document and document['title']
+
+    db.acknowledge_search_queue(db.get_search_queue(1000))
+    engine = FakeEngine(exists=False)
+
+    # The writer lock: one index writer at a time, released on every exit.
+    run.verify("no advisory lock is held before the writers run", lambda: advisory_locks() == 0 or advisory_locks())
+    with search_index.writer_lock():
+        run.verify("the worker refuses to write while another writer holds the lock", lambda: raises(
+            lambda: search_index.sync_once(engine), search_index.WriterBusy))
+        with mock.patch.object(search_index, 'LOCK_WAIT', 5):
+            run.verify("a rebuild gives up while another writer holds the lock", lambda: raises(
+                lambda: search_index.rebuild(engine), search_index.WriterBusy))
+        run.verify("a writer that gave up touched neither the engine nor readiness", lambda: (
+            engine.calls == [] and db.search_index_ready() is False) or engine.calls)
+    run.verify("the writer lock is released on exit", lambda: advisory_locks() == 0 or advisory_locks())
+
+    # A rebuild that fails after readiness goes false leaves it false, and a rerun finishes.
+    before = new_item("Smoke Index Queued")
+    db.set_search_index_ready(True)
+    engine.fail = {'settings': 'invalid_settings'}
+    run.verify("a failing rebuild raises", lambda: raises(lambda: search_index.rebuild(engine),
+                                                          search.SearchUnavailable, 'invalid_settings'))
+    run.verify("an interrupted rebuild leaves the index not ready", lambda: db.search_index_ready() is False)
+    run.verify("a failed rebuild releases the writer lock", lambda: advisory_locks() == 0 or advisory_locks())
+    run.verify("an interrupted rebuild leaves the queue alone", lambda: (
+        before in search_queue()) or search_queue())
+    run.verify("the worker writes nothing while the index is not ready", lambda: (
+        search_index.sync_once(engine) == 0 and before in search_queue()) or search_queue())
+
+    engine.fail = {}
+    engine.calls.clear()
+    holder = []
+
+    def lock_held():
+        holder.append(raises(lambda: search_index.writer_lock().__enter__(), search_index.WriterBusy))
+    engine.on_poll = lock_held
+    search_index.rebuild(engine)
+    run.verify("a rebuild holds the writer lock while it waits on tasks", lambda: holder == [True] or holder)
+    run.verify("a rerun rebuild deletes the old index first and recreates it", lambda: (
+        engine.calls.index('delete_index') < engine.calls.index('create_index')) or engine.calls)
+    run.verify("a rebuild applies the index settings", lambda: (
+        engine.settings == search.INDEX_SETTINGS) or engine.settings)
+    run.verify("a rebuild indexes every public item and nothing else", lambda: (
+        set(engine.documents) == public_ids() and ids['hidden_id'] not in engine.documents)
+        or (sorted(engine.documents), sorted(public_ids())))
+    run.verify("rebuilt documents are made from the search rows", lambda: (
+        engine.documents[before] == search.make_document(search_row(before))) or engine.documents.get(before))
+    run.verify("a rebuild catches up the queue and marks the index ready", lambda: (
+        db.search_index_ready() is True and search_queue() == {}) or search_queue())
+
+    # Changes made during the scan are replayed by the catch-up pass.
+    during = new_item("Smoke Index During")
+    db.acknowledge_search_queue(db.get_search_queue(1000))
+    original = db.get_search_row_batch
+
+    def batch_then_change(after_id, limit):
+        rows = original(after_id, limit)
+        if after_id in (None, 0):
+            retitle(during, "Smoke Index Changed Mid-Scan")
+        return rows
+    with mock.patch.object(db, 'get_search_row_batch', side_effect=batch_then_change):
+        search_index.rebuild(engine)
+    run.verify("a change during the scan is caught up before readiness", lambda: (
+        indexed_title(engine, during) == "Smoke Index Changed Mid-Scan" and search_queue() == {}
+        and db.search_index_ready() is True) or indexed_title(engine, during))
+
+    # A catch-up that runs out of time still restores readiness and leaves the backlog.
+    late = new_item("Smoke Index Late")
+    with mock.patch.object(search_index, 'CATCH_UP_SECONDS', 0):
+        search_index.rebuild(engine)
+    status = search_index.get_status(engine)
+    run.verify("a catch-up out of time marks the index ready", lambda: db.search_index_ready() is True)
+    run.verify("a catch-up out of time leaves the backlog queued", lambda: late in search_queue() or search_queue())
+    run.verify("status reports the backlog", lambda: (
+        status['ready'] is True and status['engine_reachable'] is True and status['index_exists'] is True
+        and status['queued'] == 1 and isinstance(status['oldest_queued_seconds'], (int, float))) or status)
+    run.verify("the worker clears the backlog", lambda: (
+        search_index.sync_once(engine) == 1 and search_queue() == {}
+        and indexed_title(engine, late) == "Smoke Index Late") or search_queue())
+    run.verify("an empty queue syncs nothing", lambda: search_index.sync_once(engine) == 0)
+
+    # A task that finishes after several polls.
+    item = new_item("Smoke Index Item")
+    engine.delay = 3
+    holder.clear()
+    engine.on_poll = lock_held
+    run.verify("a delayed task is waited for and the batch acknowledged", lambda: (
+        search_index.sync_once(engine) == 1 and search_queue() == {}
+        and indexed_title(engine, item) == "Smoke Index Item") or search_queue())
+    run.verify("the worker holds the writer lock during a batch", lambda: holder == [True] or holder)
+    run.verify("the lock is released between batches", lambda: advisory_locks() == 0 or advisory_locks())
+    engine.delay = 0
+
+    # A failed task acknowledges nothing; the next attempt replays the current state.
+    retitle(item, "Smoke Index Failed")
+    engine.fail = {'replace': 'internal'}
+    run.verify("a failed task raises its error code", lambda: raises(
+        lambda: search_index.sync_once(engine), search.SearchUnavailable, 'internal'))
+    run.verify("a failed task acknowledges nothing", lambda: (
+        item in search_queue() and indexed_title(engine, item) == "Smoke Index Item") or search_queue())
+    run.verify("a failed task leaves the index ready", lambda: db.search_index_ready() is True)
+    engine.fail = {}
+    retitle(item, "Smoke Index Retried")
+    run.verify("a retry writes the current state", lambda: (
+        search_index.sync_once(engine) == 1 and indexed_title(engine, item) == "Smoke Index Retried"
+        and search_queue() == {}) or indexed_title(engine, item))
+
+    # A task that never finishes times out after a minute without acknowledging.
+    retitle(item, "Smoke Index Timeout")
+    engine.hang = True
+    started = clock.now
+    run.verify("a task that never finishes times out", lambda: raises(
+        lambda: search_index.sync_once(engine), search.SearchUnavailable, 'task_timeout'))
+    run.verify("the task wait lasts the polling deadline", lambda: (
+        search_index.TASK_SECONDS <= clock.now - started < search_index.TASK_SECONDS + 5) or clock.now - started)
+    run.verify("a timed-out batch stays queued", lambda: item in search_queue() or search_queue())
+    engine.hang = False
+    replaced = engine.calls.count('replace')
+    run.verify("the next attempt (or a restarted worker) replays the batch", lambda: (
+        search_index.sync_once(engine) == 1 and engine.calls.count('replace') == replaced + 1
+        and indexed_title(engine, item) == "Smoke Index Timeout" and search_queue() == {}) or search_queue())
+
+    # An acknowledgement lost after the engine applied the batch: the batch is sent again.
+    retitle(item, "Smoke Index Lost Ack")
+    with mock.patch.object(db, 'acknowledge_search_queue', side_effect=OperationalError("lost")):
+        run.verify("a lost acknowledgement raises", lambda: raises(
+            lambda: search_index.sync_once(engine), OperationalError))
+    run.verify("a lost acknowledgement keeps the entries", lambda: item in search_queue() or search_queue())
+    replaced = engine.calls.count('replace')
+    run.verify("the entries are replayed after a lost acknowledgement", lambda: (
+        search_index.sync_once(engine) == 1 and engine.calls.count('replace') == replaced + 1
+        and search_queue() == {}) or search_queue())
+
+    # An edit committed while a write is in flight stays queued and wins next time.
+    retitle(item, "Smoke Index Before")
+    engine.on_poll = lambda: retitle(item, "Smoke Index Concurrent")
+    run.verify("a batch with a concurrent edit is written", lambda: (
+        search_index.sync_once(engine) == 1 and indexed_title(engine, item) == "Smoke Index Before")
+        or indexed_title(engine, item))
+    run.verify("the concurrent edit stays queued", lambda: item in search_queue() or search_queue())
+    run.verify("the concurrent edit wins on the next batch", lambda: (
+        search_index.sync_once(engine) == 1 and indexed_title(engine, item) == "Smoke Index Concurrent"
+        and search_queue() == {}) or indexed_title(engine, item))
+
+    # Hidden and deleted items are deleted from the index.
+    db.set_content_visible(item, False)
+    gone = new_item("Smoke Index Gone")
+    write("DELETE FROM content WHERE id = %s", (gone,))
+    replaced = engine.calls.count('replace')
+    run.verify("hidden and deleted items are deleted from the index", lambda: (
+        search_index.sync_once(engine) == 2 and item not in engine.documents and gone not in engine.documents
+        and engine.calls.count('replace') == replaced and search_queue() == {}) or sorted(engine.documents))
+    db.set_content_visible(item, True)
+    search_index.sync_once(engine)
+    run.verify("batches are limited to batch_size", lambda: (
+        retitle(item, "a") or retitle(late, "b") or search_index.sync_once(engine, batch_size=1) == 1)
+        and len(search_queue()) == 1 or search_queue())
+    search_index.sync_once(engine)
+
+    # A missing index: the worker can't recreate it, so readiness goes false until a rebuild.
+    retitle(item, "Smoke Index Missing")
+    engine.exists = False
+    run.verify("a write rejected with index_not_found raises", lambda: raises(
+        lambda: search_index.sync_once(engine), search.SearchUnavailable, 'index_not_found'))
+    run.verify("a missing index marks the index not ready", lambda: db.search_index_ready() is False)
+    run.verify("a missing index acknowledges nothing", lambda: item in search_queue() or search_queue())
+    search_index.rebuild(engine)
+    retitle(item, "Smoke Index Missing Task")
+    engine.exists, engine.missing_rejects_writes = False, False
+    run.verify("a write task failing with index_not_found raises", lambda: raises(
+        lambda: search_index.sync_once(engine), search.SearchUnavailable, 'index_not_found'))
+    run.verify("a failed write task on a missing index marks it not ready", lambda: (
+        db.search_index_ready() is False and item in search_queue()) or search_queue())
+    engine.missing_rejects_writes = True
+    search_index.rebuild(engine)
+    db.set_search_index_ready(True)
+    engine.exists = False
+    run.verify("the worker's existence check marks a missing index not ready", lambda: (
+        search_index.check_index(engine) is False and db.search_index_ready() is False) or db.search_index_ready())
+    search_index.rebuild(engine)
+
+    # Status.
+    engine.reachable = False
+    status = search_index.get_status(engine)
+    run.verify("status reports an unreachable engine", lambda: (
+        status['engine_reachable'] is False and status['index_exists'] is None and status['ready'] is True
+        and status['queued'] == 0 and status['oldest_queued_seconds'] is None) or status)
+    engine.reachable = True
+
+    # The worker loop: idle polls and exponential retries.
+    stops = iter([False] * 7 + [True])
+    engine.fail = {'replace': 'internal'}
+    retitle(item, "Smoke Index Loop")
+    clock.sleeps.clear()
+    with run_logs() as logs:
+        search_index.run(engine, stop=lambda: next(stops))
+    run.verify("failures back off exponentially up to a minute", lambda: (
+        clock.sleeps == [2, 4, 8, 16, 32, 60, 60]) or clock.sleeps)
+    run.verify("a failure is logged with operation, task, code and delay", lambda: any(
+        'replace' in line and 'task' in line and 'internal' in line and '2' in line for line in logs)
+        or logs)
+    engine.fail = {}
+    stops = iter([False] * 3 + [True])
+    clock.sleeps.clear()
+    search_index.run(engine, stop=lambda: next(stops))
+    run.verify("a success resets the delay and an empty queue polls every two seconds", lambda: (
+        clock.sleeps == [2, 2] and search_queue() == {}) or clock.sleeps)
+
+    # The CLI.
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=['search-index', '--help'])
+    run.verify("search-index lists its commands", lambda: (
+        result.exit_code == 0 and all(name in result.output for name in ('run', 'rebuild', 'status')))
+        or result.output)
+    with mock.patch.object(cli.search, 'client_for', return_value=engine) as client_for:
+        result = runner.invoke(args=['search-index', 'status'])
+        run.verify("search-index status prints the state", lambda: (
+            result.exit_code == 0 and 'queued' in result.output and client_for.call_args[0][0] == 'index')
+            or result.output)
+        engine.reachable = False
+        result = runner.invoke(args=['search-index', 'status'])
+        run.verify("search-index status fails when the engine is unreachable", lambda: (
+            result.exit_code != 0) or result.output)
+        engine.reachable = True
+        engine.fail = {'create_index': 'internal'}
+        result = runner.invoke(args=['search-index', 'rebuild'])
+        run.verify("a failed search-index rebuild exits nonzero", lambda: (
+            result.exit_code != 0 and client_for.call_args[0][0] == 'rebuild') or result.output)
+        engine.fail = {}
+        result = runner.invoke(args=['search-index', 'rebuild'])
+        run.verify("search-index rebuild succeeds", lambda: (
+            result.exit_code == 0 and db.search_index_ready() is True) or result.output)
+    with mock.patch.dict(cli.SEARCH, url=None):
+        result = runner.invoke(args=['search-index', 'status'])
+        run.verify("search-index without MEILISEARCH_URL exits nonzero and says why", lambda: (
+            result.exit_code != 0 and 'MEILISEARCH_URL' in result.output) or result.output)
+
+
+@contextmanager
+def run_logs():
+    """Capture search_index's log lines."""
+    lines = []
+
+    class Handler(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+    handler = Handler()
+    logger = logging.getLogger('wunderland.search_index')
+    logger.addHandler(handler)
+    try:
+        yield lines
+    finally:
+        logger.removeHandler(handler)
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -3779,6 +4199,7 @@ def run_checks(ids):
     run_news_checks(run, ids)
     run_list_row_checks(run, ids)
     run_search_queue_checks(run, ids)
+    run_search_index_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

@@ -5,8 +5,8 @@ import time
 
 import click
 
-from . import db, editing, uploads
-from .config import setting
+from . import db, editing, search, search_index, uploads
+from .config import SEARCH, setting
 
 logger = logging.getLogger(__name__)
 
@@ -94,3 +94,50 @@ def sweep_orphaned_staging():
                 uploads.delete_staged(submission_id)
                 removed += 1
     return removed
+
+
+@click.group('search-index')
+def search_index_group():
+    """Keep the Meilisearch index in step with the catalog (MEILISEARCH_* environment variables)."""
+
+
+def _search_client(role):
+    try:
+        return search.client_for(role, SEARCH)
+    except search.SearchConfigError as error:
+        raise click.ClickException(str(error)) from None
+
+
+@search_index_group.command('run')
+def search_index_run():
+    """Write catalog changes to the index as they are queued (runs until stopped)."""
+    search_index.run(_search_client('index'))
+
+
+@search_index_group.command('rebuild')
+def search_index_rebuild():
+    """Recreate the index from the catalog and mark it ready."""
+    client = _search_client('rebuild')
+    try:
+        search_index.rebuild(client)
+    except search_index.WriterBusy as error:
+        raise click.ClickException(f"{error}; try again later") from None
+    except search.SearchUnavailable as error:
+        detail = f"{error.operation}, {error}" if isinstance(error, search_index.IndexWriteFailed) else str(error)
+        raise click.ClickException(f"rebuild failed ({detail}); ranked search stays off, run it again") from None
+    click.echo("The search index is rebuilt and ready.")
+
+
+@search_index_group.command('status')
+def search_index_status():
+    """Show whether the index is ready, whether the engine answers, and the queue."""
+    status = search_index.get_status(_search_client('index'))
+    oldest = status['oldest_queued_seconds']
+    click.echo(f"ready: {'yes' if status['ready'] else 'no'}")
+    click.echo("engine: " + ('reachable' if status['engine_reachable']
+                             else f"unreachable ({status['engine_error']})"))
+    click.echo("index: " + {True: 'present', False: 'missing', None: 'unknown'}[status['index_exists']])
+    click.echo(f"queued: {status['queued']}")
+    click.echo(f"oldest queued: {'-' if oldest is None else f'{oldest:.0f} s ago'}")
+    if not status['engine_reachable']:
+        raise click.ClickException("the search engine can't be reached")
