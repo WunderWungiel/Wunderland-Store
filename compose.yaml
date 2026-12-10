@@ -11,6 +11,9 @@ services:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Ranked web search: empty keeps the PostgreSQL title search. See docs/operations.md.
+      MEILISEARCH_URL: ${MEILISEARCH_URL:-}
+      MEILISEARCH_SEARCH_KEY: ${MEILISEARCH_SEARCH_KEY:-}
     volumes:
       - ./config.yaml:/srv/config.yaml:ro
       - ./content:/srv/content
@@ -94,5 +97,83 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
+  # Ranked search (COMPOSE_PROFILES=search in .env, see docs/operations.md): the Meilisearch engine, on the
+  # Compose network only, and the worker that keeps its index in step with the catalog.
+  search:
+    image: getmeili/meilisearch:v1.60.0
+    profiles: [search]
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      # Production mode refuses to start without a master key of at least 16 bytes.
+      MEILI_ENV: production
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:-}
+      MEILI_NO_ANALYTICS: "true"
+    volumes:
+      - search_data:/meili_data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:7700/health"]
+      # The engine logs every request, so probe it rarely once it is up.
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      start_interval: 2s
+      retries: 3
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  search-indexer:
+    image: wunderland-store
+    pull_policy: never
+    profiles: [search]
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    command: flask --app wunderland.app search-index run
+    init: true
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MEILISEARCH_URL: http://search:7700
+      # Document writes only; the rebuild key stays out of this long-running container.
+      MEILISEARCH_INDEX_KEY: ${MEILISEARCH_INDEX_KEY:-}
+    volumes:
+      - ./config.yaml:/srv/config.yaml:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      search:
+        condition: service_healthy
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  # Recreates the index: `docker compose run --rm search-rebuild`. Never started by `up`.
+  search-rebuild:
+    image: wunderland-store
+    pull_policy: never
+    profiles: [search-rebuild]
+    user: "${APP_UID:-1000}:${APP_GID:-1000}"
+    command: flask --app wunderland.app search-index rebuild
+    init: true
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MEILISEARCH_URL: http://search:7700
+      MEILISEARCH_REBUILD_KEY: ${MEILISEARCH_REBUILD_KEY:-}
+    volumes:
+      - ./config.yaml:/srv/config.yaml:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      search:
+        condition: service_healthy
+
 volumes:
   db_data:
+  # The disposable index; `search-rebuild` recreates it from the catalog.
+  search_data:

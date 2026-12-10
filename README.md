@@ -33,9 +33,12 @@ Open [the local store](http://127.0.0.1:8080/) once `app`, `db` and `proxy` are 
 
 A fresh database loads [the schema](db/schema.sql) automatically and starts with an empty catalogue. If you already run a store, follow the [upgrade instructions](docs/operations.md#upgrading-an-existing-store) before starting the new code.
 
+The store searches titles in PostgreSQL. For ranked, typo-tolerant search, add the optional Meilisearch services described in [ranked search](docs/operations.md#ranked-search).
+
 ## More documentation
 
 - [Local development and the smoke test](docs/operations.md#running-without-docker)
+- [Ranked search](docs/operations.md#ranked-search) with Meilisearch: setup, keys, recovery and tests
 - [Admin workflows](docs/operations.md#admin-workflows) for submissions, published content, reviews, news and takedowns
 - [JSON API v1 reference](docs/api.md) for native client developers
 - [Backlog](docs/backlog.md) for open follow-ups
