@@ -8,7 +8,7 @@ Wunderland Store is a partial revival of the Nokia/Ovi Store (circa 2015) for Sy
 
 ## Running
 
-There is no test suite, linter config or build step, but `python -m tests.smoke_test` requests every route against an empty database (see the README). The only formatter setting is autopep8 with a max line length of 120 (`pyproject.toml`, mirrored in `.vscode/settings.json`).
+There is no test suite, linter config or build step, but `python -m tests.smoke_test` requests every route against an empty database (see the README), and `python -m unittest tests.test_search` tests the Meilisearch adapter (`wunderland/search.py`) with a fake transport, needing no config or database. The only formatter setting is autopep8 with a max line length of 120 (`pyproject.toml`, mirrored in `.vscode/settings.json`).
 
 Run every command from the repo root; `wunderland/` is a package with relative imports.
 

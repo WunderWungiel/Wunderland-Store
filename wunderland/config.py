@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 
 import yaml
 
+from .search import SearchConfigError, read_settings
+
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # WUNDERLAND_CONFIG overrides the default of config.yaml at the repo root.
@@ -115,6 +117,18 @@ REQUIRED_DATABASE_ENV = ('dbname', 'user')
 DATABASE = {key: os.environ[var] for key, var in DATABASE_ENV.items() if var in os.environ}
 
 
+# Meilisearch, from MEILISEARCH_URL and a key per role (search, index, rebuild; see
+# search.ROLE_KEYS). No URL turns ranked search off; each process gets only the key its role
+# needs, which search.client_for() checks when the role starts.
+try:
+    SEARCH = read_settings(os.environ)
+except SearchConfigError as error:
+    SEARCH = None
+    _search_problem = str(error)
+else:
+    _search_problem = None
+
+
 def _database_problems():
     problems = []
     for key in REQUIRED_DATABASE_ENV:
@@ -182,6 +196,8 @@ def _validate(data):
         problems.append(f"google_site_verification must be a non-empty string, got {verification!r}")
 
     problems += _database_problems()
+    if _search_problem:
+        problems.append(_search_problem)
 
     if problems:
         raise ConfigError(
