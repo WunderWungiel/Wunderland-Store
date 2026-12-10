@@ -110,8 +110,16 @@ def _search_client(role):
 
 @search_index_group.command('run')
 def search_index_run():
-    """Write catalog changes to the index as they are queued (runs until stopped)."""
-    search_index.run(_search_client('index'))
+    """Write catalog changes to the index as they are queued (runs until stopped).
+
+    Given MEILISEARCH_REBUILD_KEY too, it also rebuilds the index whenever it isn't ready.
+    """
+    client = _search_client('index')
+    try:
+        rebuild_client = search.client_for('rebuild', SEARCH)
+    except search.SearchConfigError:
+        rebuild_client = None
+    search_index.run(client, rebuild_client=rebuild_client)
 
 
 @search_index_group.command('rebuild')

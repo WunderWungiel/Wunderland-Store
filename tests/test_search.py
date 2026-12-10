@@ -4,11 +4,17 @@ Run from the repo root: python -m unittest tests.test_search
 They need no config.yaml, database or search engine.
 """
 
+import contextlib
+import io
 import json
+import os
+import stat
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
-from wunderland import search
+from wunderland import search, search_keys
 
 URL = "http://search.internal:7700"
 KEY = "secret-search-key-123"
@@ -419,6 +425,116 @@ class SettingsTest(unittest.TestCase):
                 self.assertIn('MEILISEARCH_URL', str(caught.exception))
                 self.assertNotIn("pw", str(caught.exception))
                 self.assertNotIn("key@", str(caught.exception))
+
+
+class KeyFileTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = os.path.join(self.directory.name, "search.key")
+
+    def test_file_is_read_when_the_variable_is_empty(self):
+        with open(self.path, 'w') as file:
+            file.write(" from-file\n")
+        settings = search.read_settings({'MEILISEARCH_URL': URL, 'MEILISEARCH_SEARCH_KEY': "",
+                                         'MEILISEARCH_SEARCH_KEY_FILE': self.path})
+        self.assertEqual(search.client_for('search', settings).api_key, "from-file")
+
+    def test_variable_wins_over_the_file(self):
+        with open(self.path, 'w') as file:
+            file.write("from-file")
+        settings = search.read_settings({'MEILISEARCH_URL': URL, 'MEILISEARCH_SEARCH_KEY': KEY,
+                                         'MEILISEARCH_SEARCH_KEY_FILE': self.path})
+        self.assertEqual(search.client_for('search', settings).api_key, KEY)
+
+    def test_missing_or_empty_file_is_no_key(self):
+        settings = search.read_settings({'MEILISEARCH_URL': URL, 'MEILISEARCH_INDEX_KEY_FILE': self.path})
+        with self.assertRaises(search.SearchConfigError) as caught:
+            search.client_for('index', settings)
+        self.assertIn('MEILISEARCH_INDEX_KEY_FILE', str(caught.exception))
+        open(self.path, 'w').close()
+        with self.assertRaises(search.SearchConfigError):
+            search.client_for('index', settings)
+        # The file is read when the client is made, so one written later is found.
+        with open(self.path, 'w') as file:
+            file.write("late")
+        self.assertEqual(search.client_for('index', settings).api_key, "late")
+
+
+class EnsureKeyTest(unittest.TestCase):
+
+    def test_creates_the_key(self):
+        meili, transport = client((201, {'key': "made", 'uid': search.KEY_DEFINITIONS['index']['uid']}), timeout=5)
+        self.assertEqual(meili.ensure_key('index'), "made")
+        request, = transport.requests
+        self.assertEqual((request['method'], request['url']), ('POST', URL + "/keys"))
+        self.assertEqual(request['body'], {**search.KEY_DEFINITIONS['index'], 'indexes': ['wunderland_content'],
+                                           'expiresAt': None})
+
+    def test_existing_key_is_read(self):
+        uid = search.KEY_DEFINITIONS['search']['uid']
+        meili, transport = client(error(409, 'api_key_already_exists'), (200, {'key': "old", 'uid': uid}))
+        self.assertEqual(meili.ensure_key('search'), "old")
+        self.assertEqual([(r['method'], r['url']) for r in transport.requests],
+                         [('POST', URL + "/keys"), ('GET', URL + "/keys/" + uid)])
+
+    def test_other_errors_and_bad_answers(self):
+        meili, _ = client(error(403, 'invalid_api_key'))
+        with self.assertRaises(search.SearchUnavailable) as caught:
+            meili.ensure_key('rebuild')
+        self.assertEqual(caught.exception.code, 'invalid_api_key')
+        meili, _ = client((201, {'uid': "x"}))
+        with self.assertRaises(search.SearchUnavailable) as caught:
+            meili.ensure_key('rebuild')
+        self.assertEqual(caught.exception.code, 'invalid_response')
+
+    def test_definitions_match_the_roles(self):
+        self.assertEqual(set(search.KEY_DEFINITIONS), set(search.ROLE_KEYS))
+        self.assertEqual(search.KEY_DEFINITIONS['search']['actions'], ['search'])
+        self.assertTrue(set(search.KEY_DEFINITIONS['index']['actions'])
+                        < set(search.KEY_DEFINITIONS['rebuild']['actions']))
+
+
+class SearchKeysCommandTest(unittest.TestCase):
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+
+    def run_main(self, arguments, keys, environ=None):
+        transport = FakeTransport(*[(201, {'key': key}) for key in keys])
+        environ = {'MEILISEARCH_URL': URL, 'MEILI_MASTER_KEY': "master-key-1234567"} if environ is None else environ
+        output = io.StringIO()
+        with mock.patch.object(search_keys, 'MeiliClient',
+                               lambda *args, **kwargs: search.MeiliClient(*args, **kwargs, transport=transport)), \
+                contextlib.redirect_stdout(output):
+            search_keys.main(arguments, environ)
+        return transport, output.getvalue()
+
+    def test_writes_each_key_to_its_file(self):
+        paths = {role: os.path.join(self.directory.name, role) for role in ('search', 'rebuild')}
+        transport, output = self.run_main([f"{role}={path}" for role, path in paths.items()], ["s1", "r1"])
+        self.assertEqual(transport.requests[0]['headers']['Authorization'], "Bearer master-key-1234567")
+        for role, key in (('search', "s1"), ('rebuild', "r1")):
+            with open(paths[role]) as file:
+                self.assertEqual(file.read(), key + "\n")
+            self.assertEqual(stat.S_IMODE(os.stat(paths[role]).st_mode), 0o644)
+        self.assertNotIn("s1", output)
+        self.assertEqual(sorted(os.listdir(self.directory.name)), ['rebuild', 'search'])
+
+    def test_prints_env_lines_without_arguments(self):
+        _, output = self.run_main([], ["s", "i", "r"])
+        self.assertEqual(output.splitlines(), ["MEILISEARCH_SEARCH_KEY=s", "MEILISEARCH_INDEX_KEY=i",
+                                               "MEILISEARCH_REBUILD_KEY=r"])
+
+    def test_needs_url_master_key_and_valid_targets(self):
+        for arguments, environ in ((["search=/x"], {'MEILISEARCH_URL': URL}),
+                                   (["search=/x"], {'MEILI_MASTER_KEY': "m"}),
+                                   (["admin=/x"], None), (["search"], None), (["search="], None)):
+            with self.subTest(arguments=arguments, environ=environ):
+                with self.assertRaises(search.SearchConfigError):
+                    self.run_main(arguments, [], environ)
 
 
 if __name__ == '__main__':

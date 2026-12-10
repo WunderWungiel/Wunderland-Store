@@ -64,6 +64,19 @@ ROLE_KEYS = {
 }
 ROLE_TIMEOUTS = {'search': SEARCH_TIMEOUT, 'index': WRITER_TIMEOUT, 'rebuild': WRITER_TIMEOUT}
 
+# The engine's API key for each role, scoped to the index. A key's value is derived from the master
+# key and its UID, so these fixed UIDs give the same keys again after the engine loses its data.
+# wunderland/search_keys.py creates them; operators who made them by hand used the same definitions.
+_WRITE_ACTIONS = ['documents.add', 'documents.delete', 'indexes.get', 'tasks.get']
+KEY_DEFINITIONS = {
+    'search': {'uid': '83d5dd12-a9e1-48bb-a526-57c7c593728e', 'description': 'Wunderland website',
+               'actions': ['search']},
+    'index': {'uid': '16bcabc1-b3a7-407b-b821-1dddeacc2d81', 'description': 'Wunderland indexer',
+              'actions': _WRITE_ACTIONS},
+    'rebuild': {'uid': '46976896-9da3-4426-9161-03a74f9b2479', 'description': 'Wunderland rebuild',
+                'actions': _WRITE_ACTIONS + ['indexes.create', 'indexes.delete', 'settings.update']},
+}
+
 _ENGINE_CODE = re.compile(r"[a-z0-9_]{1,64}")
 
 
@@ -84,7 +97,8 @@ class SearchUnavailable(Exception):
 
 def read_settings(environ):
     """The search settings from an environment mapping: url (None when unset or blank, which
-    turns ranked search off) and the three keys (None when unset or blank)."""
+    turns ranked search off), the three keys (None when unset or blank), and for each the file
+    named by its variable with a _FILE suffix (None when unset), read only when the key is unset."""
     url = (environ.get('MEILISEARCH_URL') or '').strip() or None
     if url is not None:
         try:
@@ -101,7 +115,17 @@ def read_settings(environ):
     settings = {'url': url}
     for role, variable in ROLE_KEYS.items():
         settings[role + '_key'] = (environ.get(variable) or '').strip() or None
+        settings[role + '_key_file'] = (environ.get(variable + '_FILE') or '').strip() or None
     return settings
+
+
+def _read_key_file(path):
+    """The key in the file at path, or None when it is missing, unreadable or empty."""
+    try:
+        with open(path, encoding='utf-8') as file:
+            return file.read().strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def client_for(role, settings):
@@ -116,23 +140,39 @@ def client_for(role, settings):
             return None
         raise SearchConfigError("set MEILISEARCH_URL to the search engine's address")
     key = settings[role + '_key']
+    if key is None and settings.get(role + '_key_file'):
+        key = _read_key_file(settings[role + '_key_file'])
     if key is None:
-        raise SearchConfigError(f"set {ROLE_KEYS[role]} to use the search engine at MEILISEARCH_URL")
+        raise SearchConfigError(f"set {ROLE_KEYS[role]} (or a readable {ROLE_KEYS[role]}_FILE) to use the "
+                                "search engine at MEILISEARCH_URL")
     return MeiliClient(settings['url'], key, timeout=ROLE_TIMEOUTS[role])
 
 
 _web_client = None
 
 
+class _KeylessClient:
+    """The website's client while ranked search is on but its key isn't there yet: every search
+    falls back to the database."""
+
+    def search_ids(self, *args, **kwargs):
+        raise SearchUnavailable('no_key')
+
+
 def web_client():
     """The website's search client, made on first use from the config; None when ranked search is off.
 
-    Not at import: the indexer and rebuild import the app too, and have no search key.
+    Not at import: the indexer and rebuild import the app too, and have no search key. While there
+    is no key, a client whose searches all fail, not kept, so a key file that appears later
+    (written by the search-keys service) is picked up.
     """
     global _web_client
     if _web_client is None:
         from .config import SEARCH
-        _web_client = client_for('search', SEARCH)
+        try:
+            _web_client = client_for('search', SEARCH)
+        except SearchConfigError:
+            return _KeylessClient()
     return _web_client
 
 
@@ -305,6 +345,23 @@ class MeiliClient:
         if not isinstance(task, dict):
             raise SearchUnavailable('invalid_response')
         return task
+
+    def ensure_key(self, role):
+        """The value of role's API key (KEY_DEFINITIONS), creating the key if the engine lacks it.
+
+        Needs the master key. An existing key is kept as it is.
+        """
+        definition = dict(KEY_DEFINITIONS[role], indexes=[self.index_name], expiresAt=None)
+        try:
+            result = self._request('POST', "/keys", definition)
+        except SearchUnavailable as error:
+            if error.code != 'api_key_already_exists':
+                raise
+            result = self._request('GET', f"/keys/{definition['uid']}")
+        key = result.get('key') if isinstance(result, dict) else None
+        if not isinstance(key, str) or not key:
+            raise SearchUnavailable('invalid_response')
+        return key
 
     def index_exists(self):
         try:

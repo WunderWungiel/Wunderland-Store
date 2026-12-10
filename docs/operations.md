@@ -115,65 +115,41 @@ PostgreSQL stays the catalog. The engine holds a disposable index of published f
 
 ### Keys
 
-Compose runs the engine as the `search` service, on the Compose network only, with no published port and telemetry turned off. The master key in `.env` stays with the engine. The store's processes each get one key scoped to the `wunderland_content` index:
+Compose runs the engine as the `search` service, on the Compose network only, with no published port and telemetry turned off. The master key in `.env` goes only to the engine and to `search-keys`, a one-shot service that runs on every `docker compose up`. It creates the store's keys if the engine lacks them and writes each to a volume mounted only into the containers that use it. Each key is scoped to the `wunderland_content` index:
 
-| Variable | Used by | Actions |
+| Key | Used by | Actions |
 | --- | --- | --- |
-| `MEILISEARCH_SEARCH_KEY` | the website (`app`) | `search` |
-| `MEILISEARCH_INDEX_KEY` | `search-indexer`, `search-index status` | `documents.add`, `documents.delete`, `indexes.get`, `tasks.get` |
-| `MEILISEARCH_REBUILD_KEY` | `search-rebuild` only | the indexer's, plus `indexes.create`, `indexes.delete`, `settings.update` |
+| search | the website (`app`) | `search` |
+| index | `search-indexer`, `search-index status` | `documents.add`, `documents.delete`, `indexes.get`, `tasks.get` |
+| rebuild | `search-indexer` and `search-rebuild` | the index key's, plus `indexes.create`, `indexes.delete`, `settings.update` |
 
-The engine derives a key from the master key and the key's UID. The commands below give each key a fixed UID, so after losing the engine's data the same commands recreate the same keys. Run them from the checkout while the `search` service is up. Each prints the new key as JSON, and its `key` value goes into `.env`.
-
-```sh
-make_key() {
-  docker compose exec -T search sh -c 'curl -sS --fail-with-body -X POST http://127.0.0.1:7700/keys \
-    -H "Authorization: Bearer $MEILI_MASTER_KEY" -H "Content-Type: application/json" --data-binary @-'
-}
-make_key <<'EOF'
-{"uid": "83d5dd12-a9e1-48bb-a526-57c7c593728e", "description": "Wunderland website",
- "actions": ["search"], "indexes": ["wunderland_content"], "expiresAt": null}
-EOF
-make_key <<'EOF'
-{"uid": "16bcabc1-b3a7-407b-b821-1dddeacc2d81", "description": "Wunderland indexer",
- "actions": ["documents.add", "documents.delete", "indexes.get", "tasks.get"],
- "indexes": ["wunderland_content"], "expiresAt": null}
-EOF
-make_key <<'EOF'
-{"uid": "46976896-9da3-4426-9161-03a74f9b2479", "description": "Wunderland rebuild",
- "actions": ["documents.add", "documents.delete", "indexes.get", "tasks.get",
-             "indexes.create", "indexes.delete", "settings.update"],
- "indexes": ["wunderland_content"], "expiresAt": null}
-EOF
-```
-
-A second run fails with `api_key_already_exists`. To see the existing keys, run:
+The engine derives a key's value from the master key and the key's UID, and the UIDs are fixed, so the same master key always gives the same keys, even after the engine loses its data. A key set in `.env` (`MEILISEARCH_SEARCH_KEY`, `MEILISEARCH_INDEX_KEY`, `MEILISEARCH_REBUILD_KEY`) wins over the file. Stores that created their keys by hand with earlier instructions used the same UIDs and keep working unchanged. To print the keys, run:
 
 ```sh
-docker compose exec search sh -c 'curl -sS http://127.0.0.1:7700/keys -H "Authorization: Bearer $MEILI_MASTER_KEY"'
+docker compose run --rm search-keys python -m wunderland.search_keys
 ```
 
 ### Turning it on
 
-1. Back up the database. On an existing store, apply [`db/migrations/012_search_index.sql`](../db/migrations/012_search_index.sql) as in [Upgrading an existing store](#upgrading-an-existing-store) before starting the new code, then run `docker compose up -d --build`. The store still uses the title search, and catalog changes start collecting in the queue.
-2. In `.env`, set `COMPOSE_PROFILES=search`, which makes every `docker compose` command include the search services. Set `MEILI_MASTER_KEY` to a new random value such as the output of `openssl rand -hex 32`, and leave `MEILISEARCH_URL` empty for now. Start only the engine with `docker compose up -d --wait search`. In production mode it refuses to start without a master key of at least 16 bytes.
-3. Create the three keys as above and put them in `.env`.
-4. Build the index with `docker compose run --rm search-rebuild`. It recreates the index from the catalog, writes the changes queued meanwhile and marks the index ready. It prints `The search index is rebuilt and ready.`
-5. Start the indexer with `docker compose up -d`. This also recreates the app with the search key, which changes nothing until the next step. Check the index with `docker compose exec search-indexer flask --app wunderland.app search-index status`, which should print `ready: yes`, `engine: reachable`, `index: present` and a short queue. To check a few queries before visitors see them, ask the engine with the search key. The hits are content IDs.
+1. Back up the database. On an existing store, apply [`db/migrations/012_search_index.sql`](../db/migrations/012_search_index.sql) as in [Upgrading an existing store](#upgrading-an-existing-store) before starting the new code.
+2. In `.env`, uncomment `COMPOSE_PROFILES=search`, `MEILI_MASTER_KEY` and `MEILISEARCH_URL=http://search:7700`. Set the master key to a new random value such as the output of `openssl rand -hex 32`. In production mode the engine refuses to start without a master key of at least 16 bytes. `COMPOSE_PROFILES` makes every `docker compose` command include the search services.
+3. Run `docker compose up -d --build`. The engine starts, `search-keys` writes the keys and exits, and the indexer finds the index not ready and builds it from the catalog. Until then, the website uses the title search and says that ranked search is unavailable. The indexer logs `Rebuilt the search index with N items` when it's done.
 
-   ```sh
-   docker compose exec -T search sh -c 'curl -sS --fail-with-body http://127.0.0.1:7700/indexes/wunderland_content/search \
-     -H "Authorization: Bearer $0" -H "Content-Type: application/json" --data-binary @-' \
-     "$(sed -n 's/^MEILISEARCH_SEARCH_KEY=//p' .env)" <<<'{"q": "angri birds", "matchingStrategy": "all"}'
-   ```
+Check the index with `docker compose exec search-indexer flask --app wunderland.app search-index status`, which should print `ready: yes`, `engine: reachable`, `index: present` and a short queue. **Relevance** is then the default sort on the results page. To check a few queries, ask the engine with the master key. The hits are content IDs.
 
-6. Turn on ranked web search: set `MEILISEARCH_URL=http://search:7700` in `.env` and run `docker compose up -d app`. **Relevance** becomes the default sort on the results page.
+```sh
+docker compose exec -T search sh -c 'curl -sS --fail-with-body http://127.0.0.1:7700/indexes/wunderland_content/search \
+  -H "Authorization: Bearer $MEILI_MASTER_KEY" -H "Content-Type: application/json" --data-binary @-' \
+  <<<'{"q": "angri birds", "matchingStrategy": "all"}'
+```
+
+To check queries before visitors see them, leave `MEILISEARCH_URL` commented out in step 2, and uncomment it and run `docker compose up -d app` afterwards.
 
 The [tuning record](search-tuning.md) lists real catalog queries and the release targets to recheck after changing the index settings or the engine version.
 
 ### Watching it
 
-`search-index status` exits with an error when the engine can't be reached (`engine: unreachable`), refuses the index key (`engine: refused MEILISEARCH_INDEX_KEY`) or answers with another error. Lines in `docker compose logs app` that start with `Ranked search unavailable` give the reason for each fallback, for example `connection` or `stale_hit`. The indexer logs failed writes with growing retry delays, up to a minute, and keeps the changes queued until the engine has applied them. A long or growing `queued` count means the indexer is stopped or failing.
+`search-index status` exits with an error when the engine can't be reached (`engine: unreachable`), refuses the index key (`engine: refused MEILISEARCH_INDEX_KEY`) or answers with another error. Lines in `docker compose logs app` that start with `Ranked search unavailable` give the reason for each fallback, for example `connection` or `stale_hit`. The indexer logs failed writes and rebuilds with growing retry delays, up to a minute, and keeps the changes queued until the engine has applied them. A long or growing `queued` count means the indexer is stopped or failing.
 
 ### Turning it off and recovering
 
@@ -181,13 +157,14 @@ The PostgreSQL catalog and its volume are never involved. Leave them in place.
 
 - **Stop ranking on the website:** clear `MEILISEARCH_URL` in `.env` and run `docker compose up -d app`. The title search and its Updated default return, and the engine and indexer can keep running.
 - **Stop the indexer:** `docker compose stop search-indexer`. To keep it and the engine stopped across later `docker compose up` runs, also remove `search` from `COMPOSE_PROFILES`. Changes keep collecting in the queue, and the indexer writes them when it starts again. While it is stopped and the website still ranks, results can miss new items or show old text. Hidden and incompatible items still never show, because every page is checked against the database.
-- **Lost or damaged index:** the keys are kept in the engine's volume, so if it is lost, `status` shows `engine: refused MEILISEARCH_INDEX_KEY (invalid_api_key)` and the website falls back. Recreate the keys with the same commands and `MEILI_MASTER_KEY`, so `.env` needs no change. `status` then shows `index: missing`; run `docker compose run --rm search-rebuild`. If only the index is gone, `status` shows `index: missing` straight away: just rebuild. To discard the engine's data on purpose, run `docker compose rm -sf search`, then `docker volume rm <project>_search_data`, then `docker compose up -d --wait search`. Compose names the project after the checkout's directory.
-- **A failed or interrupted rebuild** leaves ranked search off. Run it again, and it starts over.
-- **Upgrading the engine:** change the image tag in a `compose.override.yaml`, discard its data as above, recreate the keys and rebuild. The index can always be rebuilt from the catalog, so there is no need to migrate it.
+- **Lost or damaged index:** the indexer rebuilds an index it finds missing. Use `docker compose run --rm search-rebuild` to rebuild by hand, for example after changing the index settings; the indexer waits while it runs.
+- **Lost engine data:** the keys live in the engine's volume, so `status` shows `engine: refused MEILISEARCH_INDEX_KEY (invalid_api_key)` and the website falls back. Run `docker compose up -d`, which runs `search-keys` again and gives the same keys, then `docker compose restart search-indexer`, which rebuilds the index. To discard the engine's data on purpose, run `docker compose rm -sf search`, then `docker volume rm <project>_search_data`, then `docker compose up -d`. Compose names the project after the checkout's directory.
+- **A failed or interrupted rebuild** leaves ranked search off. The indexer tries again with growing delays; a rebuild run by hand starts over.
+- **Upgrading the engine:** change the image tag in a `compose.override.yaml`, then discard its data as above. The index can always be rebuilt from the catalog, so there is no need to migrate it.
 
 ### Without Docker
 
-Run Meilisearch where only the store can reach it, start it with `--env production`, a master key and `--no-analytics`, and create the keys as above against its address. Give each process only its own variables: `MEILISEARCH_URL` and `MEILISEARCH_SEARCH_KEY` for the website, `MEILISEARCH_URL` and `MEILISEARCH_INDEX_KEY` for a long-running `flask --app wunderland.app search-index run`, and `MEILISEARCH_URL` and `MEILISEARCH_REBUILD_KEY` for `search-index rebuild`. Leave `MEILISEARCH_URL` out of the website's environment until the first rebuild has finished.
+Run Meilisearch where only the store can reach it, and start it with `--env production`, a master key and `--no-analytics`. To create the keys and print them as `.env` lines, run `MEILISEARCH_URL=... MEILI_MASTER_KEY=... python -m wunderland.search_keys`. Give each process only its own variables: `MEILISEARCH_URL` and `MEILISEARCH_SEARCH_KEY` for the website, and `MEILISEARCH_URL`, `MEILISEARCH_INDEX_KEY` and `MEILISEARCH_REBUILD_KEY` for a long-running `flask --app wunderland.app search-index run`, which then builds the index itself. Without the rebuild key it only writes changes, and `search-index rebuild` with the rebuild key builds the index. Each key variable can instead name a file with a `_FILE` suffix, for example `MEILISEARCH_SEARCH_KEY_FILE`.
 
 ### Tests
 

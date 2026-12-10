@@ -3853,6 +3853,24 @@ def _run_search_index_checks(run, ids, clock, created):
     run.verify("a success resets the delay and an empty queue polls every two seconds", lambda: (
         clock.sleeps == [2, 2] and search_queue() == {}) or clock.sleeps)
 
+    # With the rebuild key, the worker rebuilds an index that isn't ready, unless a rebuild holds the lock.
+    db.set_search_index_ready(False)
+    engine.exists = False
+    retitle(item, "Smoke Index Self Rebuild")
+    with search_index.writer_lock():
+        stops = iter([False, True])
+        search_index.run(engine, rebuild_client=engine, stop=lambda: next(stops))
+    run.verify("the worker leaves the index to a rebuild that holds the lock", lambda: (
+        db.search_index_ready() is False and engine.exists is False) or db.search_index_ready())
+    stops = iter([False, False, True])
+    clock.sleeps.clear()
+    with run_logs() as logs:
+        search_index.run(engine, rebuild_client=engine, stop=lambda: next(stops))
+    run.verify("the worker rebuilds an index that isn't ready, then syncs", lambda: (
+        db.search_index_ready() is True and indexed_title(engine, item) == "Smoke Index Self Rebuild"
+        and search_queue() == {} and clock.sleeps == [2] and any('rebuilding' in line for line in logs))
+        or (clock.sleeps, logs))
+
     # A lost lock connection: the attempt fails as a database error and the next one reconnects.
     connects.clear()
     calls = iter(range(100))
@@ -4001,7 +4019,15 @@ def _run_web_search_checks(run, ids, neutral, elsewhere, deleted, selected):
         run.check(client, 'GET', '/search?query=%20%3Cb%3ESmoke%3C/b%3E%20', 200,
                   contains='value="&lt;b&gt;Smoke&lt;/b&gt;"', lacks='<b>Smoke</b>')
 
+    # Ranked search on, but its key not written yet: the title search with the notice, and the
+    # missing key isn't kept.
     db.set_search_index_ready(True)
+    with mock.patch.dict(cli.SEARCH, url="http://search.invalid:7700", search_key=None,
+                         search_key_file="/nonexistent/search.key"), \
+            mock.patch.object(search, '_web_client', None), app.test_client() as client:
+        run.check(client, 'GET', '/search?query=smoke+test', 200, contains=[TITLE, NOTICE, updated])
+        run.verify("a missing search key isn't kept", lambda: search._web_client is None)
+
     with configured(), app.test_client() as client:
         # Ranked: Relevance by default, rows in the engine's order, from the database.
         answer({0: [neutral, content_id]}, 2)

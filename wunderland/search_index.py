@@ -9,8 +9,8 @@ them again from fresh database state. A rebuild recreates the index from the who
 One writer at a time: the worker (for one batch) and a rebuild (for all of it) hold a session
 advisory lock on a connection of their own, never inside a catalog transaction. The worker
 writes only while search_index_state says the index is ready; a rebuild clears that first and
-sets it last, and the worker clears it when it finds the index gone, since its key can't
-create one.
+sets it last, and the worker clears it when it finds the index gone, since its index key can't
+create one. Given the rebuild key too, the worker rebuilds an index that isn't ready itself.
 """
 
 import logging
@@ -121,8 +121,7 @@ def _apply(client, entries, seconds):
 
 def _mark_missing():
     db.set_search_index_ready(False)
-    logger.error("The search index is missing; ranked search is off until "
-                 "`flask --app wunderland.app search-index rebuild` recreates it")
+    logger.error("The search index is missing; ranked search is off until a rebuild recreates it")
 
 
 def sync_once(client, *, batch_size=BATCH_SIZE, connection=None):
@@ -160,14 +159,14 @@ def check_index(client, connection=None):
         return False
 
 
-def rebuild(client):
+def rebuild(client, *, wait=LOCK_WAIT, connection=None):
     """Recreate the index from the catalog, then mark it ready.
 
     Readiness stays false if anything fails; running it again starts over. Queued changes are
     kept while it scans, then written in a catch-up pass of at most CATCH_UP_SECONDS; what is
-    left after that stays queued for the worker.
+    left after that stays queued for the worker. wait and connection are as for writer_lock().
     """
-    with writer_lock(wait=LOCK_WAIT):
+    with writer_lock(wait=wait, connection=connection):
         db.set_search_index_ready(False)
         if client.index_exists():
             _write(client, 'delete_index', client.delete_index, seconds=BUILD_TASK_SECONDS)
@@ -222,12 +221,14 @@ def get_status(client):
     return status
 
 
-def run(client, *, stop=lambda: False):
+def run(client, *, rebuild_client=None, stop=lambda: False):
     """The worker: write queued changes as they come, retrying failures with growing delays.
 
-    It keeps one connection for the writer lock, and opens a new one only after it is lost.
+    With rebuild_client (a client with the rebuild key), it rebuilds the index whenever it finds
+    it not ready: on a new store, after the engine lost the index, or after a failed rebuild. It
+    keeps one connection for the writer lock, and opens a new one only after it is lost.
     """
-    if not db.search_index_ready():
+    if rebuild_client is None and not db.search_index_ready():
         logger.warning("The search index is not ready; run `flask --app wunderland.app search-index rebuild`")
     checked = False
     delay = 0
@@ -240,7 +241,14 @@ def run(client, *, stop=lambda: False):
                 if not checked:
                     check_index(client, connection)
                     checked = True
-                count = sync_once(client, connection=connection)
+                if rebuild_client is not None and not db.search_index_ready():
+                    logger.info("The search index is not ready; rebuilding it")
+                    # Without waiting: a rebuild started by hand holds the lock, and readiness
+                    # is checked again after it.
+                    rebuild(rebuild_client, wait=0, connection=connection)
+                    count = 1
+                else:
+                    count = sync_once(client, connection=connection)
             except WriterBusy:
                 pause = IDLE_SECONDS
             except (SearchUnavailable, psycopg.Error) as error:
