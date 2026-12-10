@@ -2,8 +2,9 @@
 
 PostgreSQL owns the catalog; the index is a disposable copy of the public fields, rebuilt from
 it at will (wunderland/search_index.py). The website asks the index only for ordered content
-IDs and renders the current database rows. Nothing here imports the rest of the package, so
-the unit tests (tests/test_search.py) need no config.yaml or database.
+IDs and renders the current database rows (fetch_web_results). Nothing here imports the rest
+of the package at import time, so the unit tests (tests/test_search.py) need no config.yaml or
+database.
 """
 
 import json
@@ -118,6 +119,44 @@ def client_for(role, settings):
     if key is None:
         raise SearchConfigError(f"set {ROLE_KEYS[role]} to use the search engine at MEILISEARCH_URL")
     return MeiliClient(settings['url'], key, timeout=ROLE_TIMEOUTS[role])
+
+
+_web_client = None
+
+
+def web_client():
+    """The website's search client, made on first use from the config; None when ranked search is off.
+
+    Not at import: the indexer and rebuild import the app too, and have no search key.
+    """
+    global _web_client
+    if _web_client is None:
+        from .config import SEARCH
+        _web_client = client_for('search', SEARCH)
+    return _web_client
+
+
+def fetch_web_results(query, *, platform_id, offset, limit, sort, order):
+    """(the visible database rows of one page of ranked results, in rank order, the engine's total).
+
+    Raises SearchUnavailable when the page can't be trusted: no engine, an index that isn't
+    ready, an engine error, or a hit that is no longer public or on platform_id. The caller
+    then searches the database instead, for every page, never only this one.
+    """
+    from . import db
+
+    client = web_client()
+    if client is None:
+        raise SearchUnavailable('not_configured')
+    if not db.search_index_ready():
+        raise SearchUnavailable('not_ready')
+    ids, total = client.search_ids(query, offset=offset, limit=limit, platform_id=platform_id, sort=sort,
+                                   order=order)
+    rows = db.get_items(ids, platforms=[platform_id] if platform_id else None)
+    if len(rows) != len(ids):
+        # Hidden, deleted or moved off the platform since the index was written.
+        raise SearchUnavailable('stale_hit')
+    return rows, total
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

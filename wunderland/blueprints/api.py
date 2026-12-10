@@ -10,7 +10,7 @@ from werkzeug.exceptions import HTTPException
 from .. import accounts, db
 from .. import api_format as fmt
 from ..config import config
-from ..helpers import external_url_for, get_download_url, get_file_path, to_version
+from ..helpers import UID, external_url_for, get_download_url, get_file_path, to_version
 
 # JSON API for native clients, registered under /api/v1. It never uses the cookie
 # session (see app.py): a user is known only from a Bearer token in Authorization,
@@ -37,8 +37,6 @@ SORT_ORDERS = {'asc': 'ASC', 'desc': 'DESC'}
 BOOLEANS = {'true': True, 'false': False}
 # ASCII digits only: str.isdigit() also accepts characters like '²' that int() rejects.
 DIGITS = re.compile(r'[0-9]+')
-# Stored UIDs are always 0x plus 8 hex digits.
-UID = re.compile(r'0[xX][0-9a-fA-F]{8}')
 
 
 class ApiError(HTTPException):

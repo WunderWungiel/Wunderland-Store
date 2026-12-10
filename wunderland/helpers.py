@@ -11,6 +11,9 @@ from .config import CANONICAL_URL, CONTENT_DIR, LEGAL, config
 
 logger = logging.getLogger(__name__)
 
+# A Symbian UID as the store keeps it: 0x plus 8 hex digits, in either case.
+UID = re.compile(r'0[xX][0-9a-fA-F]{8}')
+
 
 def external_url_for(endpoint, **values):
     """Build a public URL on base_url's host, never the request's Host header.

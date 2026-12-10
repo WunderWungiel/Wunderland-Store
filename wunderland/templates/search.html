@@ -9,10 +9,13 @@
                 <div class="view">
                     <div class="contentItem">
                         <h1>Search</h1>
+                        {%- if error %}
+                        <div class="alert alert-danger">{{ error }}</div>
+                        {%- endif %}
                         <div id="searchField">
                             <form action="{{ url_for('store.search') }}" method="get" id="searchForm">
                                 <fieldset>
-                                    <input type="text" id="search" name="query" size="15" class="textInput"/>
+                                    <input type="text" id="search" name="query" size="15" class="textInput"{% if query %} value="{{ query }}"{% endif %}/>
                                     <input type="submit" id="searchBtn" value="Search"/>
                                 </fieldset>
                             </form>

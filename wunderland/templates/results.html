@@ -16,6 +16,9 @@
 {% block content %}
             <div id="views">
                 <div class="view">
+                    {%- if unavailable %}
+                    <div class="alert alert-warning">Ranked search is unavailable right now, so these results only match titles.</div>
+                    {%- endif %}
                     <div class="contentItem{% if not results %} noResults{% endif %}">
                         <div id="searchField">
                             <form action="{{ url_for('store.search') }}" method="get" id="searchForm">
@@ -87,7 +90,7 @@
                         <label>Sorting</label>
                         <select name="sort" id="sort">
                             {% for key, field in sort_fields.items() %}
-                            <option value="{{ key }}" {% if sort == key or (not sort and key == 'updated_at') %}selected="selected"{% endif %}>{{ field.label }}</option>
+                            <option value="{{ key }}" {% if selected_sort == key %}selected="selected"{% endif %}>{{ field.label }}</option>
                             {% endfor %}
                         </select>
                         <br/>

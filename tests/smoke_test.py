@@ -3839,6 +3839,194 @@ def _run_search_index_checks(run, ids, clock, created):
             result.exit_code != 0 and 'MEILISEARCH_URL' in result.output) or result.output)
 
 
+class FakeSearch:
+    """The web's search client: answers search_ids from `pages` ({page offset: ids}) and `total`,
+    records each call, and raises SearchUnavailable(`down`) when `down` is set."""
+
+    def __init__(self):
+        self.pages = {}
+        self.total = 0
+        self.down = None
+        self.calls = []
+
+    def search_ids(self, query, *, offset, limit, platform_id, sort, order):
+        self.calls.append({'query': query, 'offset': offset, 'limit': limit, 'platform_id': platform_id,
+                           'sort': sort, 'order': order})
+        if self.down:
+            raise search.SearchUnavailable(self.down)
+        ids = self.pages.get(offset, [])[:limit]
+        return ids, self.total
+
+
+NOTICE = "Ranked search is unavailable right now"
+
+
+def body_order(response, *texts):
+    """True if every text is in the response body, in this order, else what's wrong."""
+    body = response.get_data(as_text=True)
+    positions = [body.find(str(escape(text))) for text in texts]
+    if -1 in positions:
+        return f"missing {[text for text, at in zip(texts, positions) if at == -1]}"
+    return positions == sorted(positions) or f"order {positions}"
+
+
+def run_web_search_checks(run, ids):
+    """The web search page: ranked results from the engine, hydrated from PostgreSQL, the UID
+    lookup and the fallback to the title search."""
+    created = []
+    other_platform = 'smokeother'
+    selected = config['platforms']['client'][0]
+
+    def write(query, params=()):
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, params)
+
+    def new_item(title, platforms=None, uid=None):
+        content_id = db.upload(title, ids['category_id'], 'Smoke Publisher', '1.0', 'Store.png', None, 0,
+                               file=f"{PREFIX}.sis", uid=uid, platforms=platforms)['id']
+        created.append(content_id)
+        return content_id
+
+    write("INSERT INTO platforms (id, name) VALUES (%s, 'Smoke other platform')", (other_platform,))
+    try:
+        neutral = new_item("Smoke Neutral")
+        elsewhere = new_item("Smoke Elsewhere", platforms=[other_platform], uid='0xE0000003')
+        deleted = new_item("Smoke Deleted")
+        write("DELETE FROM content WHERE id = %s", (deleted,))
+        # One page holds every match, except where a check sets its own page size.
+        with mock.patch.dict(config, per_page=100):
+            _run_web_search_checks(run, ids, neutral, elsewhere, deleted, selected)
+    finally:
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute("DELETE FROM content WHERE id = ANY(%s)", (created,))
+            cursor.execute("DELETE FROM platforms WHERE id = %s", (other_platform,))
+        db.acknowledge_search_queue(db.get_search_queue(1000))
+        db.set_search_index_ready(False)
+
+
+def _run_web_search_checks(run, ids, neutral, elsewhere, deleted, selected):
+    content_id, hidden_id = ids['content_id'], ids['hidden_id']
+    engine = FakeSearch()
+    # Other checks leave items titled "Smoke Hidden Approval" and so on: look for the link.
+    hidden_link = f'/item/{hidden_id}"'
+    relevance = '<option value="relevance" selected="selected">Relevance</option>'
+    updated = '<option value="updated_at" selected="selected">Updated</option>'
+
+    def configured():
+        return mock.patch.object(search, 'web_client', return_value=engine)
+
+    def answer(pages, total):
+        engine.pages, engine.total, engine.down = pages, total, None
+        engine.calls.clear()
+
+    # Without an engine: the title search, its Updated default and no Relevance choice.
+    with app.test_client() as client:
+        run.check(client, 'GET', '/search?query=smoke+test', 200, contains=[TITLE, updated],
+                  lacks=['value="relevance"', NOTICE, hidden_link])
+        run.check(client, 'GET', '/search?query=Smoke&sort=title&order=1', 200,
+                  contains='<option value="title" selected="selected">Title</option>', lacks=NOTICE)
+        response = client.get('/search?query=Smoke&sort=title&order=1')
+        run.verify("the title search sorts by title without an engine", lambda: body_order(
+            response, "Smoke Elsewhere", "Smoke Neutral", TITLE))
+        run.check(client, 'GET', '/search?query=%20%20', 200, contains='<h1>Search</h1>', lacks='Search results')
+        run.check(client, 'GET', '/search?query=' + 'a' * 201, 400, contains='200 characters')
+        run.check(client, 'GET', '/search?query=%20' + 'a' * 200 + '%20', 200, lacks='200 characters')
+        run.check(client, 'GET', '/search?query=%20%3Cb%3ESmoke%3C/b%3E%20', 200,
+                  contains='value="&lt;b&gt;Smoke&lt;/b&gt;"', lacks='<b>Smoke</b>')
+
+    db.set_search_index_ready(True)
+    with configured(), app.test_client() as client:
+        # Ranked: Relevance by default, rows in the engine's order, from the database.
+        answer({0: [neutral, content_id]}, 2)
+        response = run.check(client, 'GET', '/search?query=%20smoke%20', 200, contains=[relevance, TITLE],
+                             lacks=NOTICE)
+        run.verify("ranked results keep the engine's order", lambda: body_order(response, "Smoke Neutral", TITLE))
+        run.verify("the engine gets the trimmed query, Relevance and no platform", lambda: (
+            engine.calls[0]['query'] == 'smoke' and engine.calls[0]['sort'] in (None, 'relevance')
+            and engine.calls[0]['platform_id'] is None) or engine.calls)
+        answer({0: []}, 0)
+        run.check(client, 'GET', '/search?query=zzzz', 200, contains='No results found', lacks=NOTICE)
+        run.verify("an empty engine answer is a ranked result", lambda: len(engine.calls) == 1 or engine.calls)
+
+        # Explicit sorts go to the engine and stay in the pagination links; Reset drops them.
+        with mock.patch.dict(config, per_page=1):
+            answer({0: [neutral], 1: [content_id]}, 2)
+            run.check(client, 'GET', '/search?query=Smoke&sort=title&order=1', 200, contains=[
+                '<option value="title" selected="selected">Title</option>',
+                '<option value="1" selected="selected">Ascending</option>',
+                '/search?query=Smoke&amp;page=2&amp;sort=title&amp;order=1',
+                'href="/search?query=Smoke" class="linkButton">Reset</a>'], lacks=NOTICE)
+            run.verify("an explicit sort reaches the engine", lambda: (
+                engine.calls[0]['sort'] == 'title' and engine.calls[0]['order'] == 'ASC') or engine.calls)
+            run.check(client, 'GET', '/search?query=Smoke&page=2', 200, contains=[TITLE, relevance],
+                      lacks="Smoke Neutral")
+            run.verify("page two asks the engine for offset one", lambda: (
+                engine.calls[-1]['offset'] == 1 and engine.calls[-1]['limit'] == 1) or engine.calls)
+            run.check(client, 'GET', '/search?query=Smoke&page=9', 302, location='page=2')
+            run.check(client, 'GET', '/search?query=Smoke&page=0', 302, location='page=1')
+            run.check(client, 'GET', '/search?query=Smoke&sort=bogus', 200, contains=relevance)
+            run.verify("an unknown sort is not sent to the engine", lambda: (
+                engine.calls[-1]['sort'] in (None, 'relevance')) or engine.calls)
+
+        # Stale hits: a hidden, deleted or wrong-platform ID makes the whole page fall back.
+        for label, stale in (('hidden', hidden_id), ('deleted', deleted)):
+            answer({0: [content_id, stale]}, 2)
+            run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE], lacks=hidden_link)
+            run.verify(f"a {label} hit falls back to the title search", lambda: (
+                len(engine.calls) == 1) or engine.calls)
+
+        # The exact UID lookup: no engine, the public filters, nothing else on a miss.
+        answer({0: [neutral]}, 1)
+        run.check(client, 'GET', '/search?query=0xe0000001', 200, contains=TITLE, lacks=[NOTICE, "Smoke Neutral"])
+        run.check(client, 'GET', '/search?query=0xE0000002', 200, contains='No results found',
+                  lacks=[hidden_link, NOTICE])
+        run.check(client, 'GET', '/search?query=0xE00000FF', 200, contains='No results found',
+                  lacks=["Smoke Neutral", NOTICE])
+        run.check(client, 'GET', '/search?query=0xE0000003', 200, contains="Smoke Elsewhere")
+        run.verify("a UID query never asks the engine", lambda: engine.calls == [] or engine.calls)
+
+        # A selected platform: filtered in the engine and again in the database.
+        client.get('/platforms')  # a form page, which gives the session its CSRF token
+        client.post('/platforms', data={'platform_id': selected, 'csrf_token': csrf_token(client)})
+        answer({0: [neutral]}, 1)
+        run.check(client, 'GET', '/search?query=Smoke', 200, contains="Smoke Neutral", lacks=NOTICE)
+        run.verify("the engine filters on the selected platform", lambda: (
+            engine.calls[0]['platform_id'] == selected) or engine.calls)
+        answer({0: [content_id, elsewhere]}, 2)
+        run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE], lacks="Smoke Elsewhere")
+        run.check(client, 'GET', '/search?query=0xE0000003', 200, contains='No results found',
+                  lacks="Smoke Elsewhere")
+        engine.down = 'connection'
+        run.check(client, 'GET', '/search?query=0xE0000003', 200, contains='No results found',
+                  lacks=["Smoke Elsewhere", NOTICE])
+        run.check(client, 'GET', '/search?query=0xE0000001', 200, contains=TITLE, lacks=NOTICE)
+        client.post('/platforms', data={'platform_id': '', 'csrf_token': csrf_token(client)})
+
+        # An outage: the title search with a notice, Updated for Relevance, explicit sorts kept.
+        engine.down = 'timeout'
+        response = run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE, relevance],
+                             lacks=hidden_link)
+        run.check(client, 'GET', '/search?query=Smoke&sort=title&order=1', 200, contains=NOTICE)
+        response = client.get('/search?query=Smoke&sort=title&order=1')
+        run.verify("the fallback keeps an explicit sort", lambda: body_order(
+            response, "Smoke Elsewhere", "Smoke Neutral", TITLE))
+        db.set_search_index_ready(False)
+        answer({0: [neutral]}, 1)
+        run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE])
+        run.verify("an index that isn't ready is not searched", lambda: engine.calls == [] or engine.calls)
+        db.set_search_index_ready(True)
+
+        # The other searches keep matching titles in the database.
+        answer({0: [neutral]}, 1)
+        run.check(client, 'GET', '/api/v1/content?q=smoke%20test', 200, api=True, contains=TITLE)
+        run.check(client, 'GET', '/applist.php?search=smoke%20test', 200, contains=TITLE, xml=True)
+    with configured(), app.test_client() as admin:
+        login(run, admin, ADMIN_EMAIL, ADMIN_PASSWORD)
+        run.check(admin, 'GET', '/admin/content?q=smoke+test', 200, contains=TITLE)
+    run.verify("the API, client XML and admin searches never ask the engine", lambda: (
+        engine.calls == []) or engine.calls)
+
+
 @contextmanager
 def run_logs():
     """Capture search_index's log lines."""
@@ -4200,6 +4388,7 @@ def run_checks(ids):
     run_list_row_checks(run, ids)
     run_search_queue_checks(run, ids)
     run_search_index_checks(run, ids)
+    run_web_search_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

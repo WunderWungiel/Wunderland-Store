@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element, SubElement
@@ -5,11 +6,16 @@ from xml.etree.ElementTree import Element, SubElement
 from flask import Blueprint, Response, abort, g, request, session, flash, redirect, render_template, url_for
 
 from .. import db, helpers
+from .. import search as search_engine
 from ..access import is_admin
 from ..config import config
 from ..reviews import MAX_REVIEW_LENGTH
 
 store = Blueprint('store', __name__)
+logger = logging.getLogger(__name__)
+
+# The longest query the search form takes, after trimming.
+MAX_QUERY_LENGTH = 200
 
 
 @store.route("/content/<int:content_id>/rate", methods=['GET', 'POST'])
@@ -176,23 +182,56 @@ def browse_categories(content_type_id):
 @store.route("/search")
 def search():
 
-    query = request.args.get('query')
-    sort_by = request.args.get('sort')
+    query = (request.args.get('query') or '').strip()
     order = request.args.get('order', type=int, default=-1)
-
     sort_order = "DESC" if order == -1 else "ASC"
 
     if not query:
         return render_template("search.html")
 
-    results, pages, out_of_range = helpers.paginate(lambda offset, limit: db.get_content(
-        search=query,
-        platforms=[g.platform['id']] if g.platform else None,
-        offset=offset,
-        limit=limit,
-        sort_by=sort_by,
-        sort_order=sort_order
-    ))
+    if len(query) > MAX_QUERY_LENGTH:
+        return render_template("search.html", query=query,
+                               error=f"Search for at most {MAX_QUERY_LENGTH} characters."), 400
+
+    # Relevance is a choice only when the engine is set up; without it, Updated stays the default.
+    ranked = search_engine.web_client() is not None
+    sort_fields = ({'relevance': {'label': "Relevance"}, **db.VALID_SORT_FIELDS} if ranked
+                   else db.VALID_SORT_FIELDS)
+    sort_by = request.args.get('sort')
+    if sort_by not in sort_fields:
+        sort_by = None
+    selected_sort = sort_by or ('relevance' if ranked else 'updated_at')
+    platform_id = g.platform['id'] if g.platform else None
+
+    def database_page(**filters):
+        # The title search, or the UID lookup, in PostgreSQL. Relevance has no meaning there.
+        database_sort = selected_sort if selected_sort in db.VALID_SORT_FIELDS else 'updated_at'
+        return lambda offset, limit: db.get_content(
+            platforms=[platform_id] if platform_id else None,
+            offset=offset,
+            limit=limit,
+            sort_by=database_sort,
+            sort_order=sort_order,
+            **filters
+        )
+
+    unavailable = False
+    if helpers.UID.fullmatch(query):
+        # A UID finds that item only, as an exact match, never by text.
+        results, pages, out_of_range = helpers.paginate(database_page(uid=query))
+    elif ranked:
+        try:
+            results, pages, out_of_range = helpers.paginate(
+                lambda offset, limit: search_engine.fetch_web_results(
+                    query, platform_id=platform_id, offset=offset, limit=limit, sort=selected_sort,
+                    order=sort_order))
+        except search_engine.SearchUnavailable as error:
+            # Every page again from the database, so no page mixes the two or keeps the engine's total.
+            logger.warning("Ranked search unavailable (%s); searching titles instead", error.code)
+            unavailable = True
+            results, pages, out_of_range = helpers.paginate(database_page(search=query))
+    else:
+        results, pages, out_of_range = helpers.paginate(database_page(search=query))
 
     if out_of_range:
         return out_of_range
@@ -204,7 +243,9 @@ def search():
         pages=pages,
         sort=sort_by,
         order=order,
-        sort_fields=db.VALID_SORT_FIELDS,
+        sort_fields=sort_fields,
+        selected_sort=selected_sort,
+        unavailable=unavailable,
     )
 
 

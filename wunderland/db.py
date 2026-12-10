@@ -84,13 +84,14 @@ def get_item(content_id, include_hidden=False):
     return results[0] if results else None
 
 
-def get_items(content_ids):
+def get_items(content_ids, platforms=None):
+    """The visible items with these IDs, in the order given; platforms as in get_content()."""
     if not content_ids:
         return []
     content_ids = [int(content_id) for content_id in content_ids if content_id is not None]
     if not content_ids:
         return []
-    results, _ = get_content(content_ids=content_ids)
+    results, _ = get_content(content_ids=content_ids, platforms=platforms)
     by_id = {row['id']: row for row in results}
     # Explicit ID lists retain their order and repeated IDs, as individual lookups did.
     return [deepcopy(by_id[content_id]) for content_id in content_ids if content_id in by_id]
