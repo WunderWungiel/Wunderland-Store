@@ -173,7 +173,7 @@ The [tuning record](search-tuning.md) lists real catalog queries and the release
 
 ### Watching it
 
-`search-index status` exits with an error when the engine can't be reached. Lines in `docker compose logs app` that start with `Ranked search unavailable` give the reason for each fallback, for example `connection` or `stale_hit`. The indexer logs failed writes with growing retry delays, up to a minute, and keeps the changes queued until the engine has applied them. A long or growing `queued` count means the indexer is stopped or failing.
+`search-index status` exits with an error when the engine can't be reached (`engine: unreachable`), refuses the index key (`engine: refused MEILISEARCH_INDEX_KEY`) or answers with another error. Lines in `docker compose logs app` that start with `Ranked search unavailable` give the reason for each fallback, for example `connection` or `stale_hit`. The indexer logs failed writes with growing retry delays, up to a minute, and keeps the changes queued until the engine has applied them. A long or growing `queued` count means the indexer is stopped or failing.
 
 ### Turning it off and recovering
 
@@ -181,7 +181,7 @@ The PostgreSQL catalog and its volume are never involved. Leave them in place.
 
 - **Stop ranking on the website:** clear `MEILISEARCH_URL` in `.env` and run `docker compose up -d app`. The title search and its Updated default return, and the engine and indexer can keep running.
 - **Stop the indexer:** `docker compose stop search-indexer`. To keep it and the engine stopped across later `docker compose up` runs, also remove `search` from `COMPOSE_PROFILES`. Changes keep collecting in the queue, and the indexer writes them when it starts again. While it is stopped and the website still ranks, results can miss new items or show old text. Hidden and incompatible items still never show, because every page is checked against the database.
-- **Lost or damaged index:** if the engine's volume is lost, `status` shows `index: missing` and the website falls back. Recreate the keys with the same commands and `MEILI_MASTER_KEY`, so `.env` needs no change, then run `docker compose run --rm search-rebuild`. To discard the engine's data on purpose, run `docker compose rm -sf search`, then `docker volume rm <project>_search_data`, then `docker compose up -d --wait search`. Compose names the project after the checkout's directory.
+- **Lost or damaged index:** the keys are kept in the engine's volume, so if it is lost, `status` shows `engine: refused MEILISEARCH_INDEX_KEY (invalid_api_key)` and the website falls back. Recreate the keys with the same commands and `MEILI_MASTER_KEY`, so `.env` needs no change. `status` then shows `index: missing`; run `docker compose run --rm search-rebuild`. If only the index is gone, `status` shows `index: missing` straight away: just rebuild. To discard the engine's data on purpose, run `docker compose rm -sf search`, then `docker volume rm <project>_search_data`, then `docker compose up -d --wait search`. Compose names the project after the checkout's directory.
 - **A failed or interrupted rebuild** leaves ranked search off. Run it again, and it starts over.
 - **Upgrading the engine:** change the image tag in a `compose.override.yaml`, discard its data as above, recreate the keys and rebuild. The index can always be rebuilt from the catalog, so there is no need to migrate it.
 

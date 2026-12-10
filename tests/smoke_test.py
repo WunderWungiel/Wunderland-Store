@@ -29,6 +29,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from contextlib import contextmanager
@@ -3444,7 +3445,8 @@ class FakeEngine:
 
     A task runs when it is first polled after `delay` polls; `fail` maps an operation to the
     error code its tasks fail with, `hang` keeps every task processing, `on_poll` runs once
-    at the next poll, and `reachable=False` makes every call a connection error.
+    at the next poll, `reachable=False` makes every call a connection error, and
+    `refuse_key=True` makes it the engine's answer to a key it doesn't have.
     """
 
     def __init__(self, exists=True):
@@ -3458,11 +3460,14 @@ class FakeEngine:
         self.hang = False
         self.on_poll = None
         self.reachable = True
+        self.refuse_key = False
         self.missing_rejects_writes = True
 
     def _call(self, operation):
         if not self.reachable:
             raise search.SearchUnavailable('connection')
+        if self.refuse_key:
+            raise search.SearchUnavailable('invalid_api_key', 403)
         self.calls.append(operation)
 
     def _enqueue(self, operation, apply):
@@ -3548,6 +3553,11 @@ def advisory_locks():
         return execute(cursor, "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory'")['n']
 
 
+def waiting_for_lock():
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        return execute(cursor, "SELECT count(*) AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")['n']
+
+
 def raises(call, kind, code=None):
     """True if call raises kind (with that code, if given), else what happened."""
     try:
@@ -3610,12 +3620,31 @@ def _run_search_index_checks(run, ids, clock, created):
     with search_index.writer_lock():
         run.verify("the worker refuses to write while another writer holds the lock", lambda: raises(
             lambda: search_index.sync_once(engine), search_index.WriterBusy))
-        with mock.patch.object(search_index, 'LOCK_WAIT', 5):
+        # The rebuild's wait is PostgreSQL's lock_timeout, in real time.
+        with mock.patch.object(search_index, 'LOCK_WAIT', 0.2):
             run.verify("a rebuild gives up while another writer holds the lock", lambda: raises(
                 lambda: search_index.rebuild(engine), search_index.WriterBusy))
         run.verify("a writer that gave up touched neither the engine nor readiness", lambda: (
             engine.calls == [] and db.search_index_ready() is False) or engine.calls)
     run.verify("the writer lock is released on exit", lambda: advisory_locks() == 0 or advisory_locks())
+
+    # A rebuild waiting for the lock is next: a busy worker's later tries fail until it has had it.
+    waited = []
+    with search_index.writer_lock():
+        def rebuild_waits():
+            with search_index.writer_lock(wait=30):
+                waited.append(True)
+        waiter = threading.Thread(target=rebuild_waits)
+        waiter.start()
+        deadline = time.monotonic() + 10
+        while waiting_for_lock() == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        run.verify("a rebuild queues for the lock", lambda: waiting_for_lock() == 1 or waiting_for_lock())
+        run.verify("the worker can't take the lock while a rebuild waits for it", lambda: raises(
+            lambda: search_index.sync_once(engine), search_index.WriterBusy))
+    waiter.join(10)
+    run.verify("the waiting rebuild gets the lock once it is released", lambda: (
+        waited == [True] and advisory_locks() == 0) or (waited, advisory_locks()))
 
     # A rebuild that fails after readiness goes false leaves it false, and a rerun finishes.
     before = new_item("Smoke Index Queued")
@@ -3787,16 +3816,31 @@ def _run_search_index_checks(run, ids, clock, created):
     status = search_index.get_status(engine)
     run.verify("status reports an unreachable engine", lambda: (
         status['engine_reachable'] is False and status['index_exists'] is None and status['ready'] is True
-        and status['queued'] == 0 and status['oldest_queued_seconds'] is None) or status)
+        and status['queued'] == 0 and status['oldest_queued_seconds'] is None
+        and status['key_refused'] is False) or status)
     engine.reachable = True
+    engine.refuse_key = True
+    status = search_index.get_status(engine)
+    run.verify("status reports a refused key apart from an unreachable engine", lambda: (
+        status['engine_reachable'] is True and status['key_refused'] is True
+        and status['engine_error'] == 'invalid_api_key' and status['index_exists'] is None) or status)
+    engine.refuse_key = False
 
     # The worker loop: idle polls and exponential retries.
     stops = iter([False] * 7 + [True])
     engine.fail = {'replace': 'internal'}
     retitle(item, "Smoke Index Loop")
     clock.sleeps.clear()
-    with run_logs() as logs:
+    connects = []
+
+    def counted_connect():
+        connects.append(original_connect())
+        return connects[-1]
+    original_connect = db.connect_search_writer
+    with run_logs() as logs, mock.patch.object(db, 'connect_search_writer', side_effect=counted_connect):
         search_index.run(engine, stop=lambda: next(stops))
+    run.verify("the worker keeps one lock connection across batches and closes it on exit", lambda: (
+        len(connects) == 1 and connects[0].closed) or connects)
     run.verify("failures back off exponentially up to a minute", lambda: (
         clock.sleeps == [2, 4, 8, 16, 32, 60, 60]) or clock.sleeps)
     run.verify("a failure is logged with operation, task, code and delay", lambda: any(
@@ -3808,6 +3852,23 @@ def _run_search_index_checks(run, ids, clock, created):
     search_index.run(engine, stop=lambda: next(stops))
     run.verify("a success resets the delay and an empty queue polls every two seconds", lambda: (
         clock.sleeps == [2, 2] and search_queue() == {}) or clock.sleeps)
+
+    # A lost lock connection: the attempt fails as a database error and the next one reconnects.
+    connects.clear()
+    calls = iter(range(100))
+
+    def stop_after_losing_connection():
+        call = next(calls)
+        if call == 1:
+            retitle(item, "Smoke Index Reconnect")
+            write("SELECT pg_terminate_backend(%s)", (connects[0].info.backend_pid,))
+        return call >= 4
+    with run_logs() as logs, mock.patch.object(db, 'connect_search_writer', side_effect=counted_connect):
+        search_index.run(engine, stop=stop_after_losing_connection)
+    run.verify("the worker reconnects after losing its lock connection", lambda: (
+        len(connects) == 2 and all(connection.closed for connection in connects)
+        and any('database error' in line for line in logs)
+        and indexed_title(engine, item) == "Smoke Index Reconnect" and search_queue() == {}) or (connects, logs))
 
     # The CLI.
     runner = app.test_cli_runner()
@@ -3823,8 +3884,14 @@ def _run_search_index_checks(run, ids, clock, created):
         engine.reachable = False
         result = runner.invoke(args=['search-index', 'status'])
         run.verify("search-index status fails when the engine is unreachable", lambda: (
-            result.exit_code != 0) or result.output)
+            result.exit_code != 0 and 'engine: unreachable (connection)' in result.output) or result.output)
         engine.reachable = True
+        engine.refuse_key = True
+        result = runner.invoke(args=['search-index', 'status'])
+        run.verify("search-index status names a refused key", lambda: (
+            result.exit_code != 0 and 'engine: refused MEILISEARCH_INDEX_KEY (invalid_api_key)' in result.output
+            and 'recreate the keys' in result.output) or result.output)
+        engine.refuse_key = False
         engine.fail = {'create_index': 'internal'}
         result = runner.invoke(args=['search-index', 'rebuild'])
         run.verify("a failed search-index rebuild exits nonzero", lambda: (
@@ -4004,8 +4071,10 @@ def _run_web_search_checks(run, ids, neutral, elsewhere, deleted, selected):
 
         # An outage: the title search with a notice, Updated for Relevance, explicit sorts kept.
         engine.down = 'timeout'
-        response = run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE, relevance],
-                             lacks=hidden_link)
+        response = run.check(client, 'GET', '/search?query=Smoke', 200, contains=[NOTICE, TITLE, updated],
+                             lacks=[hidden_link, relevance])
+        run.check(client, 'GET', '/search?query=Smoke&sort=relevance', 200, contains=[NOTICE, updated],
+                  lacks=relevance)
         run.check(client, 'GET', '/search?query=Smoke&sort=title&order=1', 200, contains=NOTICE)
         response = client.get('/search?query=Smoke&sort=title&order=1')
         run.verify("the fallback keeps an explicit sort", lambda: body_order(

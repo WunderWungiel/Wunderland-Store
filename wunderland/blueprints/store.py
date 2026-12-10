@@ -230,6 +230,9 @@ def search():
             logger.warning("Ranked search unavailable (%s); searching titles instead", error.code)
             unavailable = True
             results, pages, out_of_range = helpers.paginate(database_page(search=query))
+            if selected_sort not in db.VALID_SORT_FIELDS:
+                # Show the order the rows are in: the title search has no Relevance.
+                selected_sort = 'updated_at'
     else:
         results, pages, out_of_range = helpers.paginate(database_page(search=query))
 

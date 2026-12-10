@@ -55,24 +55,29 @@ class IndexWriteFailed(SearchUnavailable):
 
 
 @contextmanager
-def writer_lock(wait=0):
-    """Hold the index writer lock, waiting up to wait seconds for it; raises WriterBusy after that."""
-    connection = db.connect_search_writer()
+def writer_lock(wait=0, connection=None):
+    """Hold the index writer lock, waiting up to wait seconds for it; raises WriterBusy after that.
+
+    The lock is taken on connection (from db.connect_search_writer(), kept open by the caller),
+    or on a connection of its own, closed on exit. A connection whose release fails is closed,
+    which releases the lock, so a caller's connection never holds it twice.
+    """
+    own = connection is None
+    if own:
+        connection = db.connect_search_writer()
     try:
-        deadline = _clock() + wait
-        while not db.try_search_writer_lock(connection):
-            if _clock() >= deadline:
-                raise WriterBusy("another search index writer is running")
-            _sleep(1)
+        if not db.take_search_writer_lock(connection, wait):
+            raise WriterBusy("another search index writer is running")
         try:
             yield
         finally:
             try:
                 db.release_search_writer_lock(connection)
             except psycopg.Error:
-                pass  # closing the connection releases it too
+                connection.close()
     finally:
-        connection.close()
+        if own:
+            connection.close()
 
 
 def _wait(client, operation, task_id, seconds):
@@ -120,13 +125,14 @@ def _mark_missing():
                  "`flask --app wunderland.app search-index rebuild` recreates it")
 
 
-def sync_once(client, *, batch_size=BATCH_SIZE):
+def sync_once(client, *, batch_size=BATCH_SIZE, connection=None):
     """Write one batch of queued changes to the index; returns how many entries it acknowledged.
 
     0 when the queue is empty or the index isn't ready. Raises WriterBusy while another writer
-    runs, and SearchUnavailable (or a database error) when the batch failed, leaving it queued.
+    runs or waits for the lock, and SearchUnavailable (or a database error) when the batch
+    failed, leaving it queued. connection is the lock connection, as for writer_lock().
     """
-    with writer_lock():
+    with writer_lock(connection=connection):
         if not db.search_index_ready():
             return 0
         entries = db.get_search_queue(batch_size)
@@ -143,9 +149,9 @@ def sync_once(client, *, batch_size=BATCH_SIZE):
         return len(entries)
 
 
-def check_index(client):
+def check_index(client, connection=None):
     """Whether the index is ready and exists; marks a ready index that's gone as not ready."""
-    with writer_lock():
+    with writer_lock(connection=connection):
         if not db.search_index_ready():
             return False
         if client.index_exists():
@@ -187,13 +193,22 @@ def rebuild(client):
         logger.warning("%d queued changes were left for the worker after the rebuild", backlog)
 
 
+# Engine error codes for a key it doesn't accept: after losing its data, the engine has no keys.
+KEY_ERRORS = {'invalid_api_key', 'missing_authorization_header'}
+
+
 def get_status(client):
-    """Readiness, whether the engine answers and has the index, and the queue's length and age."""
+    """Readiness, whether the engine answers and has the index, and the queue's length and age.
+
+    engine_reachable is whether the engine answered at all; engine_error is its error code (or
+    connection or timeout), and key_refused whether that error says the key isn't valid.
+    """
     queue = db.get_search_queue_status()
     status = {
         'ready': db.search_index_ready(),
         'engine_reachable': True,
         'engine_error': None,
+        'key_refused': False,
         'index_exists': None,
         'queued': queue['queued'],
         'oldest_queued_seconds': queue['oldest_queued_seconds'],
@@ -201,37 +216,51 @@ def get_status(client):
     try:
         status['index_exists'] = client.index_exists()
     except SearchUnavailable as error:
-        status['engine_reachable'] = False
+        status['engine_reachable'] = error.status is not None
         status['engine_error'] = error.code
+        status['key_refused'] = error.code in KEY_ERRORS or error.status in (401, 403)
     return status
 
 
 def run(client, *, stop=lambda: False):
-    """The worker: write queued changes as they come, retrying failures with growing delays."""
+    """The worker: write queued changes as they come, retrying failures with growing delays.
+
+    It keeps one connection for the writer lock, and opens a new one only after it is lost.
+    """
     if not db.search_index_ready():
         logger.warning("The search index is not ready; run `flask --app wunderland.app search-index rebuild`")
     checked = False
     delay = 0
-    while not stop():
-        try:
-            if not checked:
-                check_index(client)
-                checked = True
-            count = sync_once(client)
-        except WriterBusy:
-            pause = IDLE_SECONDS
-        except (SearchUnavailable, psycopg.Error) as error:
-            delay = min(RETRY_MAX_SECONDS, delay * 2) if delay else RETRY_MIN_SECONDS
-            pause = delay
-            if isinstance(error, SearchUnavailable):
-                logger.warning("Search index %s failed (task %s, %s); retrying in %d s",
-                               getattr(error, 'operation', 'request'), getattr(error, 'task_id', None),
-                               error.code, delay)
+    connection = None
+    try:
+        while not stop():
+            try:
+                if connection is None or connection.closed:
+                    connection = db.connect_search_writer()
+                if not checked:
+                    check_index(client, connection)
+                    checked = True
+                count = sync_once(client, connection=connection)
+            except WriterBusy:
+                pause = IDLE_SECONDS
+            except (SearchUnavailable, psycopg.Error) as error:
+                delay = min(RETRY_MAX_SECONDS, delay * 2) if delay else RETRY_MIN_SECONDS
+                pause = delay
+                if isinstance(error, SearchUnavailable):
+                    logger.warning("Search index %s failed (task %s, %s); retrying in %d s",
+                                   getattr(error, 'operation', 'request'), getattr(error, 'task_id', None),
+                                   error.code, delay)
+                else:
+                    logger.warning("Search index sync failed (database error %s); retrying in %d s",
+                                   type(error).__name__, delay)
+                    # It may be the lock connection that failed: start the next attempt on a new one.
+                    if connection is not None:
+                        connection.close()
             else:
-                logger.warning("Search index sync failed (database error %s); retrying in %d s",
-                               type(error).__name__, delay)
-        else:
-            delay = 0
-            pause = 0 if count else IDLE_SECONDS
-        if pause:
-            _sleep(pause)
+                delay = 0
+                pause = 0 if count else IDLE_SECONDS
+            if pause:
+                _sleep(pause)
+    finally:
+        if connection is not None:
+            connection.close()

@@ -992,9 +992,23 @@ def connect_search_writer():
     return psycopg.connect(**DATABASE, connect_timeout=5, autocommit=True, row_factory=dict_row)
 
 
-def try_search_writer_lock(connection):
-    """Take the writer lock on connection if it's free; returns whether it was taken."""
-    return connection.execute("SELECT pg_try_advisory_lock(%s) AS taken", (SEARCH_WRITER_LOCK,)).fetchone()['taken']
+def take_search_writer_lock(connection, wait=0):
+    """Take the writer lock on connection, waiting up to wait seconds; returns whether it was taken.
+
+    With wait, the request joins PostgreSQL's queue for the lock, and a later try (wait=0) by
+    another session fails while it waits, so a busy worker can't keep a rebuild out.
+    """
+    if wait <= 0:
+        return connection.execute("SELECT pg_try_advisory_lock(%s) AS taken",
+                                  (SEARCH_WRITER_LOCK,)).fetchone()['taken']
+    try:
+        # A session lock outlives the transaction; the transaction only scopes lock_timeout.
+        with connection.transaction():
+            connection.execute("SELECT set_config('lock_timeout', %s, true)", (f"{max(1, round(wait * 1000))}ms",))
+            connection.execute("SELECT pg_advisory_lock(%s)", (SEARCH_WRITER_LOCK,))
+    except psycopg.errors.LockNotAvailable:
+        return False
+    return True
 
 
 def release_search_writer_lock(connection):

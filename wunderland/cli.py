@@ -133,11 +133,23 @@ def search_index_status():
     """Show whether the index is ready, whether the engine answers, and the queue."""
     status = search_index.get_status(_search_client('index'))
     oldest = status['oldest_queued_seconds']
+    error = status['engine_error']
     click.echo(f"ready: {'yes' if status['ready'] else 'no'}")
-    click.echo("engine: " + ('reachable' if status['engine_reachable']
-                             else f"unreachable ({status['engine_error']})"))
+    if error is None:
+        engine = 'reachable'
+    elif status['key_refused']:
+        engine = f"refused MEILISEARCH_INDEX_KEY ({error})"
+    elif status['engine_reachable']:
+        engine = f"answered with an error ({error})"
+    else:
+        engine = f"unreachable ({error})"
+    click.echo("engine: " + engine)
     click.echo("index: " + {True: 'present', False: 'missing', None: 'unknown'}[status['index_exists']])
     click.echo(f"queued: {status['queued']}")
     click.echo(f"oldest queued: {'-' if oldest is None else f'{oldest:.0f} s ago'}")
-    if not status['engine_reachable']:
-        raise click.ClickException("the search engine can't be reached")
+    if status['key_refused']:
+        raise click.ClickException("the search engine refused the key; if it lost its data, recreate the keys "
+                                   "and rebuild (docs/operations.md, Ranked search)")
+    if error is not None:
+        raise click.ClickException("the search engine can't be reached" if not status['engine_reachable']
+                                   else "the search engine answered with an error")
