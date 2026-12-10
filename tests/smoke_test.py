@@ -50,7 +50,7 @@ TABLES = [
     'admin_log', 'ratings', 'content_stats', 'content_platforms', 'content_legacy', 'categories_legacy',
     'submission_files', 'submission_platforms', 'submissions',
     'content', 'categories', 'content_types', 'platforms', 'news', 'sessions', 'api_tokens', 'password_resets',
-    'users',
+    'users', 'search_queue',
 ]
 
 TITLE = "Smoke Test App"
@@ -3295,6 +3295,147 @@ def run_list_row_checks(run, ids):
             run.verify(f'every data row on {path} starts with a thumbnail cell', rows_start_with_thumbnail)
 
 
+def search_queue():
+    """The search queue as {content_id: revision}."""
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT content_id, revision FROM search_queue")
+        return {row['content_id']: row['revision'] for row in cursor.fetchall()}
+
+
+def search_row(content_id):
+    rows = db.get_search_rows([content_id])
+    return rows[0] if rows else None
+
+
+def run_search_queue_checks(run, ids):
+    """Committed catalog changes queue their content ID for the search index, once per ID."""
+    platforms = sorted(platform['id'] for platform in db.get_platforms())
+    rater = new_rater('searchrater')
+    mover = new_rater('searchmover')
+
+    def drain():
+        db.acknowledge_search_queue(db.get_search_queue(1000))
+
+    def write(query, params=()):
+        with db.pool.connection() as connection, connection.cursor() as cursor:
+            cursor.execute(query, params)
+
+    def queued_after(label, change, expected):
+        """Empty the queue, run change and check that exactly the expected IDs were queued."""
+        drain()
+        change()
+        run.verify(label, lambda: set(search_queue()) == set(expected) or search_queue())
+
+    run.verify("the search index starts not ready", lambda: db.search_index_ready() is False)
+    db.set_search_index_ready(True)
+    run.verify("readiness can be set", lambda: db.search_index_ready() is True)
+    db.set_search_index_ready(False)
+    run.verify("readiness can be cleared", lambda: db.search_index_ready() is False)
+
+    drain()
+    created = db.upload("Smoke Search App", ids['category_id'], 'Search Publisher', '1.0', 'Store.png', None, 0,
+                        file=f"{PREFIX}.sis", description='Find **me**')['id']
+    other = db.upload("Smoke Search Other", ids['category_id'], 'Search Publisher', '1.0', 'Store.png', None, 0,
+                      file=f"{PREFIX}.sis")['id']
+    run.verify("creating items queues them", lambda: set(search_queue()) == {created, other} or search_queue())
+    entries = db.get_search_queue(10)
+    run.verify("the queue is read in revision order with content IDs", lambda: (
+        [entry['content_id'] for entry in entries] == [created, other]
+        and entries[0]['revision'] < entries[1]['revision']) or entries)
+    run.verify("the queue read is limited", lambda: len(db.get_search_queue(1)) == 1)
+
+    first = search_queue()[created]
+    write("UPDATE content SET title = 'Smoke Search App 2' WHERE id = %s", (created,))
+    write("UPDATE content SET publisher = 'Search Publisher 2' WHERE id = %s", (created,))
+    queue = search_queue()
+    run.verify("changes to the same ID coalesce into one newer revision", lambda: (
+        queue[created] > first and len(queue) == 2) or queue)
+    db.acknowledge_search_queue([{'content_id': created, 'revision': first}])
+    run.verify("acknowledging an old revision keeps the newer one", lambda: (
+        search_queue().get(created) == queue[created]) or search_queue())
+    db.acknowledge_search_queue([{'content_id': created, 'revision': queue[created]},
+                                 {'content_id': other, 'revision': queue[other]}])
+    run.verify("acknowledging the current revisions empties the queue", lambda: search_queue() == {} or search_queue())
+
+    row = search_row(created)
+    run.verify("the search row carries the public document fields", lambda: bool(
+        row and row['title'] == 'Smoke Search App 2' and row['publisher'] == 'Search Publisher 2'
+        and row['description'] == 'Find **me**' and row['platform_ids'] == [] and row['rating'] == 0
+        and row['created_at'] and row['updated_at']) or row)
+
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        db.touch_content(cursor, [created])
+    run.verify("a timestamp-only edit queues the item", lambda: set(search_queue()) == {created} or search_queue())
+    run.verify("a timestamp-only edit moves the searchable updated_at", lambda: (
+        search_row(created)['updated_at'] > row['updated_at']) or search_row(created))
+
+    queued_after("inserting platforms queues the item", lambda: write(
+        "INSERT INTO content_platforms (content_id, platform_id) SELECT %s, unnest(%s::text[])",
+        (created, platforms[::-1])), [created])
+    run.verify("search rows list platform IDs sorted", lambda: (
+        search_row(created)['platform_ids'] == platforms) or search_row(created))
+    queued_after("moving a platform row queues both items", lambda: write(
+        "UPDATE content_platforms SET content_id = %s WHERE content_id = %s AND platform_id = %s",
+        (other, created, platforms[0])), [created, other])
+    queued_after("removing platforms queues the item", lambda: write(
+        "DELETE FROM content_platforms WHERE content_id = %s", (created,)), [created])
+    run.verify("an item without platforms has no platform IDs", lambda: (
+        search_row(created)['platform_ids'] == []) or search_row(created))
+
+    queued_after("a new rating queues the item", lambda: db.rate(4, created, rater), [created])
+    queued_after("changing the stars queues the item", lambda: db.rate(5, created, rater), [created])
+    queued_after("review text with the same stars leaves the queue alone",
+                 lambda: db.rate(5, created, rater, review_text='Nice search'), [])
+    queued_after("the same stars again leave the queue alone", lambda: db.rate(5, created, rater), [])
+    db.rate(2, created, mover)
+    run.verify("search rows carry the rounded rating", lambda: (
+        search_row(created)['rating'] == 4) or search_row(created))
+    queued_after("moving a rating queues both items", lambda: write(
+        "UPDATE ratings SET content_id = %s WHERE content_id = %s AND user_id = %s",
+        (other, created, mover)), [created, other])
+    queued_after("removing a rating queues the item", lambda: db.unrate(created, rater), [created])
+    run.verify("an unrated item has rating 0", lambda: search_row(created)['rating'] == 0 or search_row(created))
+
+    queued_after("hiding an item queues it", lambda: db.set_content_visible(created, False), [created])
+    run.verify("a hidden item has no search row", lambda: search_row(created) is None or search_row(created))
+    queued_after("restoring an item queues it", lambda: db.set_content_visible(created, True), [created])
+    run.verify("a restored item has a search row again", lambda: search_row(created) is not None)
+
+    def rolled_back():
+        try:
+            with db.pool.connection() as connection, connection.cursor() as cursor:
+                cursor.execute("UPDATE content SET title = 'Rolled back' WHERE id = %s", (created,))
+                raise RuntimeError("roll back")
+        except RuntimeError:
+            pass
+    queued_after("a rolled-back change queues nothing", rolled_back, [])
+
+    batches, after = [], 0
+    while batch := db.get_search_row_batch(after, 1):
+        batches.append(batch[0]['id'])
+        after = batch[0]['id']
+    with db.pool.connection() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT id FROM content WHERE visible ORDER BY id")
+        public = [row['id'] for row in cursor.fetchall()]
+    run.verify("batches page through every public item in ID order", lambda: (
+        batches == public and ids['hidden_id'] not in batches and created in batches) or (batches, public))
+    run.verify("search rows for several IDs skip hidden ones", lambda: (
+        [row['id'] for row in db.get_search_rows([other, ids['hidden_id'], created])] == [created, other])
+        or db.get_search_rows([other, ids['hidden_id'], created]))
+
+    db.rate(3, other, rater)
+    write("INSERT INTO content_platforms (content_id, platform_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+          (other, platforms[-1]))
+    queued_after("deleting an item with platforms and ratings queues it", lambda: write(
+        "DELETE FROM content WHERE id = %s", (other,)), [other])
+    queued_after("deleting an item without relations queues it", lambda: write(
+        "DELETE FROM content WHERE id = %s", (created,)), [created])
+    run.verify("deleted items have no search rows", lambda: db.get_search_rows([created, other]) == [])
+
+    write("DELETE FROM users WHERE id = ANY(%s)", ([rater, mover],))
+    drain()
+
+
 def csrf_token(client):
     with client.session_transaction() as session:
         return session.get('csrf_token')
@@ -3637,6 +3778,7 @@ def run_checks(ids):
     run_submission_checks(run, ids)
     run_news_checks(run, ids)
     run_list_row_checks(run, ids)
+    run_search_queue_checks(run, ids)
 
     print(f"\n{run.count - run.failures}/{run.count} checks passed")
     return run.failures == 0

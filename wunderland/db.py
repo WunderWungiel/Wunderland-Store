@@ -897,6 +897,78 @@ def get_sitemap_entries():
     return items, news
 
 
+# The search index (wunderland/search_index.py)
+
+# What the search index holds of a public item: its text, dates, sorted platform IDs
+# and rounded rating (0 when unrated, as in get_content). Hidden, taken-down and
+# deleted items have no row, so the index deletes them.
+_SEARCH_ROW_SELECT = """
+    SELECT content.id, content.title, content.publisher, content.description,
+           content.created_at, content.updated_at,
+           COALESCE((SELECT ARRAY_AGG(content_platforms.platform_id ORDER BY content_platforms.platform_id)
+                     FROM content_platforms WHERE content_platforms.content_id = content.id),
+                    '{}') AS platform_ids,
+           COALESCE((SELECT ROUND(AVG(ratings.rating)) FROM ratings
+                     WHERE ratings.content_id = content.id), 0)::integer AS rating
+    FROM content
+    WHERE content.visible = TRUE
+"""
+
+
+def search_index_ready():
+    """Whether the search index is complete enough to answer searches."""
+    with _cursor() as cursor:
+        cursor.execute("SELECT ready FROM search_index_state")
+        row = cursor.fetchone()
+    return bool(row and row['ready'])
+
+
+def set_search_index_ready(ready):
+    with _cursor() as cursor:
+        cursor.execute("UPDATE search_index_state SET ready = %s", (bool(ready),))
+
+
+def get_search_queue(limit):
+    """The oldest queued changes: dicts with content_id and revision, in revision order."""
+    with _cursor() as cursor:
+        cursor.execute("SELECT content_id, revision FROM search_queue ORDER BY revision LIMIT %s", (int(limit),))
+        return cursor.fetchall()
+
+
+def acknowledge_search_queue(entries):
+    """Remove the given queue entries, but only where the revision is still the one read.
+
+    An item changed again since then has a newer revision, which stays queued.
+    """
+    entries = list(entries)
+    if not entries:
+        return
+    with _cursor() as cursor:
+        cursor.execute("""
+            DELETE FROM search_queue
+            USING unnest(%s::integer[], %s::bigint[]) AS done (content_id, revision)
+            WHERE search_queue.content_id = done.content_id AND search_queue.revision = done.revision
+        """, ([int(entry['content_id']) for entry in entries], [int(entry['revision']) for entry in entries]))
+
+
+def get_search_rows(content_ids):
+    """The search rows of those of content_ids that are public, in ID order."""
+    content_ids = [int(content_id) for content_id in content_ids]
+    if not content_ids:
+        return []
+    with _cursor() as cursor:
+        cursor.execute(_SEARCH_ROW_SELECT + " AND content.id = ANY(%s) ORDER BY content.id", (content_ids,))
+        return cursor.fetchall()
+
+
+def get_search_row_batch(after_id, limit):
+    """Up to limit public search rows with IDs above after_id (None or 0 for the start), in ID order."""
+    with _cursor() as cursor:
+        cursor.execute(_SEARCH_ROW_SELECT + " AND content.id > %s ORDER BY content.id LIMIT %s",
+                       (int(after_id or 0), int(limit)))
+        return cursor.fetchall()
+
+
 # Writing news (wunderland/news.py)
 
 def get_news_admin(limit=None, offset=None):
