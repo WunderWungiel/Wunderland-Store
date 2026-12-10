@@ -141,6 +141,11 @@ def urllib_transport(method, url, headers, body, timeout):
             return error.code, error.read()
 
 
+def _filter_string(value):
+    """value as a double-quoted filter string, so nothing in it can end the value."""
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
 def _is_id(value):
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -198,9 +203,9 @@ class MeiliClient:
         """(content IDs in rank order, total matches) for one page of results.
 
         offset must be a multiple of limit (the store's pages); the total is capped at
-        MAX_TOTAL_HITS, and a page at or past the cap is ([], 0). platform_id keeps items for
-        that platform and items with no platform rows. sort is a key of SORT_FIELDS, or None or
-        'relevance' for rank order; order is ASC or DESC.
+        MAX_TOTAL_HITS, and a page at or past the cap is ([], 0). platform_id (text, as in the
+        platforms table) keeps items for that platform and items with no platform rows. sort is
+        a key of SORT_FIELDS, or None or 'relevance' for rank order; order is ASC or DESC.
         """
         if not _is_id(limit) or not isinstance(offset, int) or isinstance(offset, bool) or offset < 0 \
                 or offset % limit:
@@ -208,9 +213,9 @@ class MeiliClient:
         body = {'q': query, 'page': offset // limit + 1, 'hitsPerPage': limit,
                 'matchingStrategy': MATCHING_STRATEGY, 'attributesToRetrieve': ['id']}
         if platform_id is not None:
-            if not _is_id(platform_id):
-                raise ValueError("platform_id must be a positive integer")
-            body['filter'] = f"platform_ids = {platform_id} OR all_platforms = true"
+            if not isinstance(platform_id, str) or not platform_id:
+                raise ValueError("platform_id must be a platform ID string")
+            body['filter'] = f"platform_ids = {_filter_string(platform_id)} OR all_platforms = true"
         if sort not in (None, 'relevance'):
             if sort not in SORT_FIELDS:
                 raise ValueError("unknown sort")
@@ -336,7 +341,7 @@ def _microseconds(value):
 
 def make_document(row):
     """The index document for a search row (db.get_search_rows): public catalog fields only."""
-    platform_ids = sorted(int(platform_id) for platform_id in row.get('platform_ids') or [])
+    platform_ids = sorted(str(platform_id) for platform_id in row.get('platform_ids') or [])
     return {
         'id': int(row['id']),
         'title': row['title'],

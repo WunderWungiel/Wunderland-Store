@@ -72,8 +72,17 @@ class SearchIdsTest(unittest.TestCase):
 
     def test_platform_filter_includes_unrestricted_items(self):
         meili, transport = client(hits(1))
-        meili.search_ids("x", offset=0, limit=10, platform_id=7, sort=None, order=None)
-        self.assertEqual(transport.requests[0]['body']['filter'], "platform_ids = 7 OR all_platforms = true")
+        meili.search_ids("x", offset=0, limit=10, platform_id='s60v5', sort=None, order=None)
+        self.assertEqual(transport.requests[0]['body']['filter'], 'platform_ids = "s60v5" OR all_platforms = true')
+
+    def test_platform_filter_quotes_the_platform_id(self):
+        # Platform IDs are text; quoted and escaped, any ID stays one value.
+        for platform_id, quoted in (('7 OR 1 = 1', '"7 OR 1 = 1"'), ('a"b\\c', '"a\\"b\\\\c"')):
+            with self.subTest(platform_id=platform_id):
+                meili, transport = client(hits(1))
+                meili.search_ids("x", offset=0, limit=10, platform_id=platform_id, sort=None, order=None)
+                self.assertEqual(transport.requests[0]['body']['filter'],
+                                 f"platform_ids = {quoted} OR all_platforms = true")
 
     def test_sorts(self):
         cases = [
@@ -101,8 +110,9 @@ class SearchIdsTest(unittest.TestCase):
             dict(sort='title; DROP', order='ASC'),
             dict(sort='description', order='ASC'),
             dict(sort='id', order='sideways'),
-            dict(platform_id="7 OR 1 = 1"),
             dict(platform_id=True),
+            dict(platform_id=7),
+            dict(platform_id=''),
             dict(offset=5, limit=10),
             dict(offset=-10, limit=10),
             dict(offset=0, limit=0),
@@ -284,7 +294,7 @@ def row(**overrides):
         'id': 12, 'title': "Snake EX", 'publisher': "Nokia", 'description': "A *classic* game.",
         'created_at': datetime(2009, 5, 1, 12, 0, 0, 250, tzinfo=timezone.utc),
         'updated_at': datetime(2010, 1, 2, 3, 4, 5, tzinfo=timezone(timedelta(hours=2))),
-        'platform_ids': [3, 1], 'rating': 4,
+        'platform_ids': ['s60v5', 's60'], 'rating': 4,
         # Fields a row may carry that never belong in the index.
         'file': "snake.sis", 'latest_url': "https://example.test/x", 'icon': "snake.png",
         'uid': "0x12345678", 'username': "someone", 'email': "a@b.test", 'review': "great",
@@ -302,7 +312,7 @@ class MakeDocumentTest(unittest.TestCase):
         self.assertEqual(document['title'], "Snake EX")
         self.assertEqual(document['publisher'], "Nokia")
         self.assertEqual(document['description'], "A classic game.")
-        self.assertEqual(document['platform_ids'], [1, 3])
+        self.assertEqual(document['platform_ids'], ['s60', 's60v5'])
         self.assertIs(document['all_platforms'], False)
         self.assertEqual(document['rating'], 4)
         self.assertEqual(document['created_at'], 1241179200000250)
